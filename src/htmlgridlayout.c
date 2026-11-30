@@ -81,6 +81,10 @@ struct GridItem {
 
     BoxContext content;      /* Laid-out content (origin 0,0) */
     int iOuterHeight;        /* Used height incl. box + margins */
+    int iMinOuterHeight;     /* Smallest height the item's row may shrink
+                              * to: iOuterHeight, but only the specified
+                              * 'min-height' for a scroll container
+                              * (automatic minimum size, css-grid 6.6) */
 };
 
 /*
@@ -938,6 +942,21 @@ HtmlGridLayout(pLayout, pBox, pNode)
         p->iOuterHeight = iH + p->box.iTop + p->box.iBottom
             + (p->margin.topAuto ? 0 : p->margin.margin_top)
             + (p->margin.bottomAuto ? 0 : p->margin.margin_bottom);
+
+        /* The automatic minimum size of a scroll container is zero
+         * (css-grid 6.6): its row may shrink below the content height,
+         * down to a specified 'min-height'. Anything else keeps its
+         * row at content height. */
+        p->iMinOuterHeight = p->iOuterHeight;
+        if (HtmlNodeIsScrollContainer(pIV)) {
+            int iMinH = PIXELVAL(pIV, MIN_HEIGHT, pBox->iContainingHeight);
+            if (iMinH < MAX_PIXELVAL) iMinH = 0;
+            if (iMinH != 0) {
+                iMinH = boxSizingSubtract(pLayout, p->pNode, -1, iMinH, 1);
+            }
+            iMinH = MIN(MAX(0, iMinH), iH);
+            p->iMinOuterHeight = p->iOuterHeight - iH + iMinH;
+        }
     }
 
     /* Size the rows: fixed tracks first, then the content heights
@@ -979,6 +998,44 @@ HtmlGridLayout(pLayout, pBox, pNode)
         }
     }
 
+    /* Row minimums (iMinContent), used when the rows have to give way
+     * to a definite container height below: the largest minimum of the
+     * row's single-row items. A multi-row item spreads its minimum
+     * equally over the auto rows it spans, after subtracting the gaps
+     * and the other rows inside its span (the same simplification as
+     * for its content height above). A minimum never exceeds the
+     * row's content size. */
+    for (ii = 0; ii < nItem; ii++) {
+        GridItem *p = &aItem[ii];
+        if (p->nRowSpan == 1) {
+            aRow[p->iRow].iMinContent =
+                MAX(aRow[p->iRow].iMinContent, p->iMinOuterHeight);
+        } else {
+            int iNeed = p->iMinOuterHeight - (p->nRowSpan - 1) * iRowGap;
+            int nAutoSpan = 0;
+            int iPer;
+            for (rr = p->iRow; rr < p->iRow + p->nRowSpan; rr++) {
+                if (aRow[rr].eType == GRID_TRACK_AUTO) {
+                    nAutoSpan++;
+                } else {
+                    iNeed -= aRow[rr].iSize;
+                }
+            }
+            if (iNeed <= 0 || nAutoSpan == 0) continue;
+            iPer = (iNeed + nAutoSpan - 1) / nAutoSpan;
+            for (rr = p->iRow; rr < p->iRow + p->nRowSpan; rr++) {
+                if (aRow[rr].eType == GRID_TRACK_AUTO) {
+                    aRow[rr].iMinContent = MAX(aRow[rr].iMinContent, iPer);
+                }
+            }
+        }
+    }
+    for (rr = 0; rr < nRow; rr++) {
+        if (aRow[rr].eType == GRID_TRACK_AUTO) {
+            aRow[rr].iMinContent = MIN(aRow[rr].iMinContent, aRow[rr].iSize);
+        }
+    }
+
     /* fr rows with a definite container height share the leftover */
     if (iContainH != PIXELVAL_AUTO) {
         Tcl_WideInt iFrTotal = 0;
@@ -1001,15 +1058,50 @@ HtmlGridLayout(pLayout, pBox, pNode)
                 iShare = (iRemFree * pT->iValue) / MAX(1, iRemWeight);
                 iRemFree -= iShare;
                 iRemWeight -= pT->iValue;
-                /* Floor at the content height of the row's items */
+                /* Floor at the content height of the row's items (a
+                 * scroll container has no content floor: this is what
+                 * lets the "1fr" row of an app shell be exactly the
+                 * leftover height, with the item scrolling inside) */
                 iFloor = 0;
                 for (ii = 0; ii < nItem; ii++) {
                     GridItem *p = &aItem[ii];
                     if (p->iRow == rr && p->nRowSpan == 1) {
-                        iFloor = MAX(iFloor, p->iOuterHeight);
+                        iFloor = MAX(iFloor, p->iMinOuterHeight);
                     }
                 }
                 pT->iSize = MAX((int)iShare, iFloor);
+            }
+        }
+    }
+
+    /* A definite container height that the rows overflow: shrink the
+     * auto rows towards their minimums, in proportion to the room each
+     * has (the row counterpart of the deficit step of
+     * gridSizeColumns()). With an indefinite height the rows keep
+     * their content size. */
+    if (iContainH != PIXELVAL_AUTO) {
+        int iTotal = (nRow - 1) * iRowGap;
+        Tcl_WideInt iShrinkable = 0;
+        for (rr = 0; rr < nRow; rr++) {
+            GridTrackSize *pT = &aRow[rr];
+            iTotal += pT->iSize;
+            if (pT->eType == GRID_TRACK_AUTO) {
+                iShrinkable += MAX(0, pT->iSize - pT->iMinContent);
+            }
+        }
+        if (iTotal > iContainH && iShrinkable > 0) {
+            Tcl_WideInt iRemDef =
+                MIN((Tcl_WideInt)(iTotal - iContainH), iShrinkable);
+            Tcl_WideInt iRemShr = iShrinkable;
+            for (rr = 0; rr < nRow; rr++) {
+                GridTrackSize *pT = &aRow[rr];
+                Tcl_WideInt iRoom, iCut;
+                if (pT->eType != GRID_TRACK_AUTO) continue;
+                iRoom = MAX(0, pT->iSize - pT->iMinContent);
+                iCut = (iRemShr > 0) ? (iRemDef * iRoom) / iRemShr : 0;
+                pT->iSize -= (int)iCut;
+                iRemDef -= iCut;
+                iRemShr -= iRoom;
             }
         }
     }
@@ -1048,6 +1140,10 @@ HtmlGridLayout(pLayout, pBox, pNode)
                 - iMarginT - iMarginB;
             if (iStretched > p->content.height) {
                 p->content.height = iStretched;
+            } else if (HtmlNodeIsScrollContainer(pIV)) {
+                /* A scroll container takes the area height even when
+                 * that is less than its content - it scrolls. */
+                p->content.height = MAX(0, iStretched);
             }
         } else if (eAlign == CSS_CONST_CENTER) {
             y1 += (iAreaH - p->iOuterHeight) / 2;
