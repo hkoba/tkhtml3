@@ -349,7 +349,8 @@ struct HtmlComputedValues {
     int iBackgroundSizeX;
     int iBackgroundSizeY;
 
-    unsigned char eOverflow;          /* 'overflow' */
+    unsigned char eOverflowX;         /* 'overflow-x' (see HtmlComputedValuesFinish) */
+    unsigned char eOverflowY;         /* 'overflow-y' */
     unsigned char eBoxSizing;         /* 'box-sizing' */
 
     /* Flexbox (container: eFlexDirection..eAlignItems, gaps;

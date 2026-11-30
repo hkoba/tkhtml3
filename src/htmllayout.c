@@ -878,7 +878,8 @@ normalFlowLayoutOverflow(pLayout, pBox, pNode, pY, pContext, pNormal)
     NormalFlow *pNormal;
 {
     HtmlComputedValues *pV = HtmlNodeComputedValues(pNode);
-    int eOverflow = pV->eOverflow;
+    int eOverflowX = pV->eOverflowX;
+    int eOverflowY = pV->eOverflowY;
 
     MarginProperties margin;
     BoxProperties box;
@@ -940,9 +941,9 @@ normalFlowLayoutOverflow(pLayout, pBox, pNode, pY, pContext, pNormal)
     iHeight = PIXELVAL(pV, HEIGHT, pBox->iContainingHeight);
    
     /* Figure out whether or not this block uses a vertical scrollbar. */
-    if (eOverflow == CSS_CONST_SCROLL) {
+    if (eOverflowY == CSS_CONST_SCROLL) {
         useVertical = 1;
-    } else if (eOverflow == CSS_CONST_AUTO && iHeight != PIXELVAL_AUTO) {
+    } else if (eOverflowY == CSS_CONST_AUTO && iHeight != PIXELVAL_AUTO) {
         memset(&sContent, 0, sizeof(BoxContext));
         sContent.iContaining = iWidth;
         sContent.iContainingHeight = iHeight;
@@ -954,8 +955,8 @@ normalFlowLayoutOverflow(pLayout, pBox, pNode, pY, pContext, pNormal)
     }
 
     /* Figure out whether or not this block uses a horizontal scrollbar. */
-    if (eOverflow == CSS_CONST_SCROLL || (
-            eOverflow == CSS_CONST_AUTO && 
+    if (eOverflowX == CSS_CONST_SCROLL || (
+            eOverflowX == CSS_CONST_AUTO && 
             iMinContentWidth > (iWidth - (useVertical ? SCROLLBAR_WIDTH : 0))
         )
     ) {
@@ -986,11 +987,7 @@ normalFlowLayoutOverflow(pLayout, pBox, pNode, pY, pContext, pNormal)
 		, NULL);
     }
 
-    if (
-        pLayout->minmaxTest == 0 && (
-            pV->eOverflow == CSS_CONST_SCROLL || 
-            (pV->eOverflow == CSS_CONST_AUTO && (useHorizontal || useVertical)
-    ))) {
+    if (pLayout->minmaxTest == 0 && (useHorizontal || useVertical)) {
         HtmlElementNode *pElem = (HtmlElementNode *)pNode;
         if (pElem->pScrollbar == 0) {
             pElem->pScrollbar = HtmlNew(HtmlNodeScrollbars);
@@ -2093,7 +2090,7 @@ drawAbsolute(pLayout, pBox, pStaticCanvas, x, y)
          * the HtmlCanvas module will automatically insert scrollbars if 
          * required.
          */
-        if (pV->eOverflow == CSS_CONST_HIDDEN) {
+        if (pV->eOverflowY == CSS_CONST_HIDDEN) {
             HtmlDrawOverflow(&sContent.vc,pNode,sContent.width,sContent.height);
         }
         wrapContent(pLayout, &sBox, &sContent, pNode);
@@ -3446,7 +3443,7 @@ normalFlowLayoutNode(pLayout, pBox, pNode, pY, pContext, pNormal)
         pFlow = &FT_BLOCK_REPLACED;
     } else if (eDisplay == CSS_CONST_BLOCK || eDisplay == CSS_CONST_LIST_ITEM) {
         pFlow = &FT_BLOCK;
-        if (pV->eOverflow != CSS_CONST_VISIBLE) {
+        if (pV->eOverflowY != CSS_CONST_VISIBLE) {
             pFlow = &FT_OVERFLOW;
         }
     } else if (eDisplay == CSS_CONST_FLEX || eDisplay == CSS_CONST_GRID) {
@@ -3454,7 +3451,7 @@ normalFlowLayoutNode(pLayout, pBox, pNode, pY, pContext, pNormal)
          * fills the containing width": HtmlLayoutNodeContent()
          * dispatches to the flex or grid engine by 'display'. */
         pFlow = &FT_FLEX;
-        if (pV->eOverflow != CSS_CONST_VISIBLE) {
+        if (pV->eOverflowY != CSS_CONST_VISIBLE) {
             pFlow = &FT_OVERFLOW;
         }
     } else if (eDisplay == CSS_CONST_TABLE) {

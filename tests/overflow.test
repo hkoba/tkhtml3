@@ -1,0 +1,147 @@
+# -*- coding: utf-8; mode: tcl -*-
+
+#---------------------------------------------------------------------
+# Tests for scroll containers: the 'overflow-x'/'overflow-y' longhands,
+# 'overflow' on grid and flex items, the sizing rules that keep a
+# scroll container from forcing its grid row / flex line to content
+# size, and the script interface a host needs to drive nested
+# scrolling ([nodeHandle yview], [pathName yview nodeHandle]).
+#
+# All geometry is taken from [pathName bbox] in an 800x600 widget and
+# is font-independent: content heights come from explicit 'height'
+# declarations.
+
+proc sourcefile {file} {
+  set fname [file join [file dirname [info script]] $file]
+  uplevel #0 [list source $fname]
+}
+sourcefile common.tcl
+
+namespace eval ov {
+    # A fresh 800x600 widget for every page. 'display:block' is spelled
+    # out for div/nav/p: earlier test files may have left
+    # -defaultstyle "" behind in this interpreter (see
+    # agent_docs/adding-css-properties.md).
+    proc page {css html {w 800} {h 600}} {
+        destroy .ov
+        wm geometry . ${w}x${h}
+        html .ov
+        pack .ov -fill both -expand 1
+        .ov style "body { margin: 0 } div, nav, p { display: block; margin: 0 }"
+        .ov style $css
+        .ov parse -final $html
+        update
+    }
+    proc resize {w h} {
+        wm geometry . ${w}x${h}
+        update
+        after 200 {set ::ov::beat 1}
+        vwait ::ov::beat
+        update
+    }
+    proc node {id} { lindex [.ov search "#$id"] 0 }
+    proc bbox {id} { .ov bbox [node $id] }
+    proc height {id} {
+        lassign [bbox $id] x1 y1 x2 y2
+        expr {$y2 - $y1}
+    }
+    proc prop {id name} { [node $id] property $name }
+    # First/last fractions rounded to 3 places ("" stays "").
+    proc view {id {axis yview}} {
+        set r {}
+        foreach f [[node $id] $axis] { lappend r [format %.3f $f] }
+        set r
+    }
+    proc docview {} {
+        set r {}
+        foreach f [.ov yview] { lappend r [format %.1f $f] }
+        set r
+    }
+    proc finish {} {
+        destroy .ov
+        wm geometry . {}
+        update
+    }
+
+    variable tall {<div style="height:3000px">tall</div>}
+}
+
+#---------------------------------------------------------------------
+# overflow-1.*: property plumbing (CSS Overflow 3 longhands, the
+# 'overflow' shorthand and the visible->auto computed-value rule).
+
+tcltest::test overflow-1.1 {overflow-y:auto alone computes both axes to auto} -body {
+  ov::page { #a { overflow-y: auto } } {<div id="a">a</div>}
+  list [ov::prop a overflow-x] [ov::prop a overflow-y] [ov::prop a overflow]
+} -result {auto auto auto}
+
+tcltest::test overflow-1.2 {two-value shorthand sets x then y} -body {
+  ov::page { #a { overflow: hidden scroll } } {<div id="a">a</div>}
+  list [ov::prop a overflow-x] [ov::prop a overflow-y] [ov::prop a overflow]
+} -result {hidden scroll {hidden scroll}}
+
+tcltest::test overflow-1.3 {overflow-x:hidden alone turns y into auto} -body {
+  ov::page { #a { overflow-x: hidden } } {<div id="a">a</div>}
+  list [ov::prop a overflow-x] [ov::prop a overflow-y]
+} -result {hidden auto}
+
+tcltest::test overflow-1.4 {overflow:visible is unchanged; it is the initial value} -body {
+  ov::page { #a { overflow: visible } } {<div id="a">a</div><div id="b">b</div>}
+  list [ov::prop a overflow-x] [ov::prop a overflow-y] [ov::prop a overflow] \
+       [ov::prop b overflow]
+} -result {visible visible visible visible}
+
+tcltest::test overflow-1.5 {single-value shorthand; later longhand overrides one axis} -body {
+  ov::page {
+    #a { overflow: scroll }
+    #b { overflow: hidden; overflow-y: scroll }
+  } {<div id="a">a</div><div id="b">b</div>}
+  list [ov::prop a overflow-x] [ov::prop a overflow-y] [ov::prop a overflow] \
+       [ov::prop b overflow-x] [ov::prop b overflow-y]
+} -result {scroll scroll scroll hidden scroll}
+
+tcltest::test overflow-1.6 {invalid values fall back to the earlier declaration} -body {
+  # An unsupported keyword and a three-value list are both invalid.
+  ov::page {
+    #a { overflow: auto; overflow: clip }
+    #b { overflow: hidden; overflow: auto auto auto }
+    #c { overflow-y: scroll; overflow-y: bogus }
+  } {<div id="a">a</div><div id="b">b</div><div id="c">c</div>}
+  list [ov::prop a overflow] [ov::prop b overflow] [ov::prop c overflow-y]
+} -result {auto hidden scroll}
+
+tcltest::test overflow-1.7 {overflow is not inherited; shorthand is in the property dump} -body {
+  ov::page { #a { overflow: hidden } } {<div id="a"><div id="b">b</div></div>}
+  list [ov::prop b overflow] [dict get [[ov::node a] property] overflow] \
+       [dict get [[ov::node a] property] overflow-y]
+} -result {visible hidden hidden}
+
+#---------------------------------------------------------------------
+# overflow-2.*: block-level scroll containers, per-axis decisions.
+
+tcltest::test overflow-2.1 {block overflow-y:auto behaves like overflow:auto} -body {
+  set r {}
+  foreach decl {overflow:auto overflow-y:auto} {
+    ov::page "#a { $decl; height: 200px }" \
+        "<div id=\"a\">$ov::tall</div><p id=\"after\">after</p>"
+    lappend r [ov::bbox a] [lindex [ov::bbox after] 1] [ov::docview] \
+        [llength [info commands .ov.document.vsb_*]]
+  }
+  set r
+} -result {{0 0 800 200} 200 {0.0 1.0} 1 {0 0 800 200} 200 {0.0 1.0} 1}
+
+tcltest::test overflow-2.2 {overflow-y:scroll shows only the vertical bar} -body {
+  ov::page { #a { overflow: hidden scroll; height: 200px } } \
+      {<div id="a"><div style="height:50px; width:2000px">wide</div></div>}
+  list [llength [info commands .ov.document.vsb_*]] \
+       [llength [info commands .ov.document.hsb_*]]
+} -result {1 0}
+
+tcltest::test overflow-2.3 {overflow:hidden clips without scrollbars} -body {
+  ov::page { #a { overflow: hidden; height: 200px } } \
+      "<div id=\"a\">$ov::tall</div>"
+  list [ov::bbox a] [ov::docview] [llength [info commands .ov.document.?sb_*]]
+} -result {{0 0 800 200} {0.0 1.0} 0}
+
+ov::finish
+finish_test

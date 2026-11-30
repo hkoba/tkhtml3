@@ -13,6 +13,7 @@ sourcefile css3.test
 sourcefile modern.test
 sourcefile bootstrap5.test
 sourcefile scrollcmd.test
+sourcefile overflow.test
 
 finish_test
 

@@ -107,7 +107,8 @@ static PropertyDef propdef[] = {
   PROPDEF(ENUM, LIST_STYLE_POSITION,   eListStylePosition),
   PROPDEF(ENUM, LIST_STYLE_TYPE,       eListStyleType),
   PROPDEF(ENUM, OUTLINE_STYLE,         eOutlineStyle),
-  PROPDEF(ENUM, OVERFLOW,              eOverflow),
+  PROPDEF(ENUM, OVERFLOW_X,            eOverflowX),
+  PROPDEF(ENUM, OVERFLOW_Y,            eOverflowY),
   PROPDEF(ENUM, POSITION,              ePosition),
   PROPDEF(ENUM, TEXT_ALIGN,            eTextAlign), 
   PROPDEF(ENUM, TEXT_DECORATION,       eTextDecoration), 
@@ -3946,6 +3947,20 @@ HtmlComputedValuesFinish(p)
         }
     }
 
+    /* CSS Overflow 3, section 3.1: if one of 'overflow-x'/'overflow-y'
+     * is "visible" and the other is not, the "visible" one computes to
+     * "auto". A box is therefore either visible on both axes or a
+     * clip/scroll container on both, which is what lets a single
+     * CanvasOverflow clip rectangle (htmldraw.c) serve both axes.
+     */
+    if (p->values.eOverflowX != p->values.eOverflowY) {
+        if (p->values.eOverflowX == CSS_CONST_VISIBLE) {
+            p->values.eOverflowX = CSS_CONST_AUTO;
+        } else if (p->values.eOverflowY == CSS_CONST_VISIBLE) {
+            p->values.eOverflowY = CSS_CONST_AUTO;
+        }
+    }
+
     if (
         p->values.eDisplay == CSS_CONST_TABLE_CAPTION
         || p->values.eDisplay == CSS_CONST_RUN_IN
@@ -4548,6 +4563,23 @@ getPropertyObj(pValues, eProp)
 }
 
 /*
+ * Tcl representation of the 'overflow' shorthand (see HtmlNodeGetProperty).
+ */
+static Tcl_Obj *
+overflowShorthandObj(pValues)
+    HtmlComputedValues *pValues;
+{
+    Tcl_Obj *pRet = getPropertyObj(pValues, CSS_PROPERTY_OVERFLOW_X);
+    if (pValues->eOverflowX != pValues->eOverflowY) {
+        if (Tcl_IsShared(pRet)) pRet = Tcl_DuplicateObj(pRet);
+        Tcl_AppendToObj(pRet, " ", -1);
+        Tcl_AppendObjToObj(pRet,
+            getPropertyObj(pValues, CSS_PROPERTY_OVERFLOW_Y));
+    }
+    return pRet;
+}
+
+/*
  *---------------------------------------------------------------------------
  *
  * HtmlNodeGetProperty --
@@ -4618,6 +4650,16 @@ HtmlNodeGetProperty(interp, pProp, pValues)
         return TCL_OK;
     }
 
+    /* Special case - the "overflow" shorthand: a single keyword when
+    ** both axes agree (always the case for documents that only use the
+    ** shorthand, so pre-longhand host code keeps working), otherwise
+    ** "<overflow-x> <overflow-y>".
+    */
+    if (eProp == CSS_SHORTCUTPROPERTY_OVERFLOW) {
+        Tcl_SetObjResult(interp, overflowShorthandObj(pValues));
+        return TCL_OK;
+    }
+
     assert(eProp <= CSS_PROPERTY_MAX_PROPERTY);
     if (eProp < 0) {
         Tcl_AppendResult(interp, "no such property: ", zProp, NULL);
@@ -4650,6 +4692,10 @@ HtmlNodeProperties(interp, pValues)
     /* Special attribute: font. */
     Tcl_ListObjAppendElement(0, pRet, Tcl_NewStringObj("font", -1));
     Tcl_ListObjAppendElement(0,pRet,Tcl_NewStringObj(pValues->fFont->zFont,-1));
+
+    /* Special attribute: the 'overflow' shorthand. */
+    Tcl_ListObjAppendElement(0, pRet, Tcl_NewStringObj("overflow", -1));
+    Tcl_ListObjAppendElement(0, pRet, overflowShorthandObj(pValues));
 
     Tcl_SetObjResult(interp, pRet);
     Tcl_DecrRefCount(pRet);

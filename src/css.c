@@ -3078,6 +3078,55 @@ propertySetAddShortcutGap(p, v)
 /*
  *---------------------------------------------------------------------------
  *
+ * propertySetAddShortcutOverflow --
+ *
+ *     Expand 'overflow: <overflow-x> [<overflow-y>]' (CSS Overflow 3).
+ *     A single value sets both axes. The keywords themselves are
+ *     validated per longhand at computed-value time, so an unsupported
+ *     keyword (e.g. "clip") invalidates the declaration and the
+ *     cascade falls back, as for any other enumerated property.
+ *
+ *---------------------------------------------------------------------------
+ */
+static void
+propertySetAddShortcutOverflow(p, v)
+    CssPropertySet *p;         /* Property set. */
+    CssToken *v;               /* Shorthand value. */
+{
+    const char *z = v->z;
+    const char *zEnd = z + v->n;
+    int n;
+    int i = 0;
+    CssProperty *apProp[3];
+
+    memset(apProp, 0, sizeof(apProp));
+    while (z && i < 3) {
+        z = HtmlCssGetNextListItem(z, zEnd-z, &n);
+        if (z) {
+            CssToken token;
+            token.z = z;
+            token.n = n;
+            apProp[i] = tokenToProperty(0, &token);
+            i++;
+            z += n;
+        }
+    }
+
+    if (i < 1 || i > 2) {
+        int j;
+        for (j = 0; j < i; j++) HtmlFree(apProp[j]);
+        return;
+    }
+    if (i == 1) {
+        apProp[1] = propertyDup(apProp[0]);
+    }
+    propertySetAdd(p, CSS_PROPERTY_OVERFLOW_X, apProp[0]);
+    propertySetAdd(p, CSS_PROPERTY_OVERFLOW_Y, apProp[1]);
+}
+
+/*
+ *---------------------------------------------------------------------------
+ *
  * propertySetAddShortcutGridLine --
  *
  *     Expand the 'grid-column' and 'grid-row' shorthands (CSS Grid
@@ -3829,6 +3878,9 @@ HtmlCssDeclaration(pParse, pProp, pExpr, isImportant)
             break;
         case CSS_SHORTCUTPROPERTY_GAP:
             propertySetAddShortcutGap(*ppPropertySet, pExpr);
+            break;
+        case CSS_SHORTCUTPROPERTY_OVERFLOW:
+            propertySetAddShortcutOverflow(*ppPropertySet, pExpr);
             break;
         case CSS_SHORTCUTPROPERTY_GRID_COLUMN:
             propertySetAddShortcutGridLine(*ppPropertySet,
