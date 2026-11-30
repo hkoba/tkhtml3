@@ -907,6 +907,7 @@ int HtmlNodeScrollSet(HtmlTree *, HtmlNode *, int, int);
 int HtmlNodeScrollIntoView(HtmlTree *, HtmlNode *, int);
 
 void HtmlDelScrollbars(HtmlTree *, HtmlNode *);
+void HtmlDelScrollbar(HtmlTree *, HtmlNodeReplacement *);
 
 HtmlAttributes * HtmlAttributesNew(int, char const **, int *, int);
 

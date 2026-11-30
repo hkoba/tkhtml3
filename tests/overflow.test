@@ -268,5 +268,88 @@ tcltest::test overflow-3.7 {painting: a container scrolled inside a scrolled con
   set r
 } -result {{255 0 0} {0 128 0} {238 238 238} {0 -80 400 20} {0 0 255} {0 128 0} {0 0 255}}
 
+#---------------------------------------------------------------------
+# overflow-4.*: 'overflow' on grid items and flex items (they do not
+# go through the normal-flow path; the engines call
+# HtmlLayoutOverflowContent() themselves).
+
+tcltest::test overflow-4.1 {grid item with overflow:auto and a height scrolls} -body {
+  ov::page {
+    #c { display: grid }
+    #i { overflow: auto; height: 200px }
+  } "<div id=\"c\"><div id=\"i\">$ov::tall</div></div>"
+  list [ov::bbox i] [ov::bbox c] [ov::docview] [ov::view i] \
+       [llength [info commands .ov.document.vsb_*]]
+} -result {{0 0 800 200} {0 0 800 200} {0.0 1.0} {0.000 0.067} 1}
+
+tcltest::test overflow-4.2 {flex item (row) with overflow:auto and a height scrolls} -body {
+  ov::page {
+    #c { display: flex }
+    #i { overflow: auto; height: 200px; flex: 1 }
+  } "<div id=\"c\"><div id=\"i\">$ov::tall</div></div>"
+  list [ov::bbox i] [ov::bbox c] [ov::docview] [ov::view i]
+} -result {{0 0 800 200} {0 0 800 200} {0.0 1.0} {0.000 0.067}}
+
+tcltest::test overflow-4.3 {flex item (column) with overflow:auto and a height scrolls} -body {
+  ov::page {
+    #c { display: flex; flex-direction: column }
+    #i { overflow: auto; height: 200px }
+  } "<div id=\"c\"><div id=\"i\">$ov::tall</div></div>"
+  list [ov::bbox i] [ov::bbox c] [ov::docview] [ov::view i]
+} -result {{0 0 800 200} {0 0 800 200} {0.0 1.0} {0.000 0.067}}
+
+tcltest::test overflow-4.4 {overflow:hidden items clip without becoming scrollable} -body {
+  set r {}
+  foreach disp {grid flex} {
+    ov::page "
+      #c { display: $disp }
+      #i { overflow: hidden; height: 200px; flex: 1 }
+    " "<div id=\"c\"><div id=\"i\">$ov::tall</div></div>"
+    lappend r [ov::bbox i] [ov::docview] [ov::view i] \
+        [llength [info commands .ov.document.?sb_*]]
+  }
+  set r
+} -result {{0 0 800 200} {0.0 1.0} {} 0 {0 0 800 200} {0.0 1.0} {} 0}
+
+tcltest::test overflow-4.5 {a scrolling grid item may itself be a flex container} -body {
+  ov::page {
+    #c { display: grid; grid-template-columns: 300px 1fr }
+    #i { overflow-y: auto; height: 200px; display: flex; flex-direction: column }
+    #k { flex: none }
+  } "<div id=\"c\"><div id=\"i\"><div id=\"k\">$ov::tall</div></div><div id=\"j\">j</div></div>"
+  list [ov::bbox i] [ov::height k] [ov::docview] [ov::view i]
+} -result {{0 0 300 200} 3000 {0.0 1.0} {0.000 0.067}}
+
+tcltest::test overflow-4.6 {the scroll position of an item survives a relayout} -body {
+  ov::page {
+    #c { display: grid }
+    #i { overflow: auto; height: 200px }
+  } "<div id=\"c\"><div id=\"i\">$ov::tall</div></div>"
+  [ov::node i] yview moveto 0.5
+  set before [ov::view i]
+  ov::resize 700 600
+  list $before [ov::view i] [lindex [ov::bbox i] 2]
+} -result {{0.500 0.567} {0.500 0.567} 700}
+
+tcltest::test overflow-4.7 {scrollbars go away when the content fits again} -body {
+  ov::page {
+    #c { display: grid }
+    #i { overflow: auto; height: 200px }
+  } {<div id="c"><div id="i"><div id="k" style="height:3000px">k</div></div></div>}
+  set r [list [ov::view i] [llength [info commands .ov.document.vsb_*]]]
+  [ov::node k] attribute style "height:50px"
+  update
+  lappend r [ov::view i] [llength [info commands .ov.document.vsb_*]] [ov::bbox i]
+} -result {{0.000 0.067} 1 {} 0 {0 0 800 200}}
+
+tcltest::test overflow-4.8 {a vertical scrollbar narrows the content of an item} -body {
+  ov::page {
+    #c { display: grid; grid-template-columns: 400px }
+    #i { overflow: auto; height: 200px }
+  } {<div id="c"><div id="i"><div id="k" style="height:3000px">k</div></div></div>}
+  lassign [ov::bbox k] x1 y1 x2 y2
+  list [ov::bbox i] [expr {$x2 - $x1 < 400 && $x2 - $x1 >= 380}]
+} -result {{0 0 400 200} 1}
+
 ov::finish
 finish_test

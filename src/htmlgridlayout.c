@@ -917,14 +917,24 @@ HtmlGridLayout(pLayout, pBox, pNode)
         iContentW = MAX(0, iContentW);
         considerMinMaxWidth(p->pNode, iAreaW, &iContentW);
 
-        memset(pContent, 0, sizeof(BoxContext));
-        pContent->iContaining = iContentW;
-        pContent->iContainingHeight = pBox->iContainingHeight;
-        HtmlLayoutNodeContent(pLayout, pContent, p->pNode);
-        pContent->width = iContentW;
+        if (HtmlNodeIsScrollContainer(pIV)) {
+            /* A clip/scroll container: measure only. The draw stage
+             * lays it out again once the used height is known (see
+             * HtmlLayoutOverflowContent()). */
+            HtmlLayoutOverflowContent(pLayout, pContent, p->pNode,
+                iContentW, PIXELVAL_AUTO, pBox->iContainingHeight, 1);
+            iH = pContent->height;
+        } else {
+            memset(pContent, 0, sizeof(BoxContext));
+            pContent->iContaining = iContentW;
+            pContent->iContainingHeight = pBox->iContainingHeight;
+            HtmlLayoutNodeContent(pLayout, pContent, p->pNode);
+            pContent->width = iContentW;
 
-        iH = getHeight(p->pNode, pContent->height, pBox->iContainingHeight);
-        pContent->height = iH;
+            iH = getHeight(
+                p->pNode, pContent->height, pBox->iContainingHeight);
+            pContent->height = iH;
+        }
         p->iOuterHeight = iH + p->box.iTop + p->box.iBottom
             + (p->margin.topAuto ? 0 : p->margin.margin_top)
             + (p->margin.bottomAuto ? 0 : p->margin.margin_bottom);
@@ -1043,6 +1053,18 @@ HtmlGridLayout(pLayout, pBox, pNode)
             y1 += (iAreaH - p->iOuterHeight) / 2;
         } else if (eAlign == CSS_CONST_FLEX_END) {
             y1 += iAreaH - p->iOuterHeight;
+        }
+
+        if (HtmlNodeIsScrollContainer(pIV)) {
+            /* The used size is final now: redo the content layout of
+             * a clip/scroll container at that size. This is the call
+             * that decides on scrollbars for good, creates them and
+             * clips the content. */
+            int iW = p->content.width;
+            int iH = p->content.height;
+            HtmlLayoutDiscard(pLayout, &p->content);
+            HtmlLayoutOverflowContent(pLayout, &p->content, p->pNode,
+                iW, iH, pBox->iContainingHeight, 0);
         }
 
         x1 = aCol[p->iCol].iOffset

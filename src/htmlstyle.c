@@ -42,6 +42,34 @@ static const char rcsid[] = "$Id: htmlstyle.c,v 1.61 2007/12/12 04:50:29 danielk
 #include <assert.h>
 #include <string.h>
 
+/*
+ * Destroy one scrollbar window of a scroll container (if it exists) and
+ * reset the HtmlNodeReplacement structure that describes it. The
+ * structure itself is part of an HtmlNodeScrollbars and is not freed.
+ */
+void
+HtmlDelScrollbar(pTree, pRep)
+    HtmlTree *pTree;
+    HtmlNodeReplacement *pRep;
+{
+    if (pRep->win) {
+        /* Remove any entry from the HtmlTree.pMapped list. */
+        if (pRep == pTree->pMapped) {
+            pTree->pMapped = pRep->pNext;
+        } else {
+            HtmlNodeReplacement *pCur = pTree->pMapped; 
+            while( pCur && pCur->pNext != pRep ) pCur = pCur->pNext;
+            if (pCur) {
+                pCur->pNext = pRep->pNext;
+            }
+        }
+
+        Tk_DestroyWindow(pRep->win);
+        Tcl_DecrRefCount(pRep->pReplace);
+    }
+    memset(pRep, 0, sizeof(HtmlNodeReplacement));
+}
+
 void
 HtmlDelScrollbars(pTree, pNode)
     HtmlTree *pTree;
@@ -51,38 +79,8 @@ HtmlDelScrollbars(pTree, pNode)
 
     if (!HtmlNodeIsText(pNode) && pElem->pScrollbar) {
         HtmlNodeScrollbars *p = pElem->pScrollbar;
-        if (p->vertical.win) {
-	    /* Remove any entry from the HtmlTree.pMapped list. */
-            if (&p->vertical == pTree->pMapped) {
-                pTree->pMapped = p->vertical.pNext;
-            } else {
-                HtmlNodeReplacement *pCur = pTree->pMapped; 
-                while( pCur && pCur->pNext != &p->vertical ) pCur = pCur->pNext;
-                if (pCur) {
-                    pCur->pNext = p->vertical.pNext;
-                }
-            }
-
-            Tk_DestroyWindow(p->vertical.win);
-            Tcl_DecrRefCount(p->vertical.pReplace);
-        }
-        if (p->horizontal.win) {
-	    /* Remove any entry from the HtmlTree.pMapped list. */
-            if (&p->horizontal == pTree->pMapped) {
-                pTree->pMapped = p->horizontal.pNext;
-            } else {
-                HtmlNodeReplacement *pCur = pTree->pMapped; 
-                while( pCur && pCur->pNext != &p->horizontal ) {
-                    pCur = pCur->pNext;
-                }
-                if (pCur) {
-                    pCur->pNext = p->horizontal.pNext;
-                }
-            }
-
-            Tk_DestroyWindow(p->horizontal.win);
-            Tcl_DecrRefCount(p->horizontal.pReplace);
-        }
+        HtmlDelScrollbar(pTree, &p->vertical);
+        HtmlDelScrollbar(pTree, &p->horizontal);
         HtmlFree(p);
         pElem->pScrollbar = 0;
     }

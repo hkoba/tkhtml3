@@ -181,6 +181,18 @@ int HtmlGridLayout(LayoutContext*, BoxContext*, HtmlNode*);
 
 int HtmlLayoutNodeContent(LayoutContext *, BoxContext *, HtmlNode *);
 
+/* Content of a clip/scroll container ('overflow' other than "visible"):
+ * scrollbar decisions, scrollbar widgets, clipping. See htmllayout.c. */
+void HtmlLayoutOverflowContent(
+    LayoutContext *, BoxContext *, HtmlNode *, int, int, int, int);
+void HtmlLayoutDiscard(LayoutContext *, BoxContext *);
+
+/* True if the node is a clip or scroll container, i.e. 'overflow' is
+ * not "visible" (the computed overflow-x/-y are either both "visible"
+ * or both something else - see HtmlComputedValuesFinish()). */
+#define HtmlNodeIsScrollContainer(pV) \
+    ((pV) && (pV)->eOverflowY != CSS_CONST_VISIBLE)
+
 void HtmlLayoutDrawBox(HtmlTree*,HtmlCanvas*,int,int,int,int,HtmlNode*,int,int);
 
 /*

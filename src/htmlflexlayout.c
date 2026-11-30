@@ -62,6 +62,7 @@ struct FlexItem {
 
     BoxContext content;      /* Laid-out content (origin 0,0) */
     int iCross;              /* Used cross size of the content box */
+    int isScroll;            /* Clip/scroll container ('overflow') */
 
     int isBaseline;          /* Aligned to the line's baseline (row) */
     int iAscent;             /* Margin edge -> baseline (row only) */
@@ -300,12 +301,20 @@ flexItemBaseSize(pLayout, pContV, pItem, isColumn, iMainAvail, iCrossAvail,
          * and re-used when the items are drawn (the cross width does
          * not change; only the main size is imposed). */
         BoxContext *pContent = &pItem->content;
+        int iCrossW = flexColumnCrossWidth(
+            pLayout, pContV, pItem, iCrossAvail);
         memset(pContent, 0, sizeof(BoxContext));
-        pContent->iContaining =
-            flexColumnCrossWidth(pLayout, pContV, pItem, iCrossAvail);
-        pContent->iContainingHeight = iContainingHeight;
         if (pLayout->minmaxTest == 0) {
-            HtmlLayoutNodeContent(pLayout, pContent, pNode);
+            if (pItem->isScroll) {
+                /* Measure only; HtmlFlexLayout() lays a clip/scroll
+                 * container out again at its resolved main size. */
+                HtmlLayoutOverflowContent(pLayout, pContent, pNode,
+                    iCrossW, PIXELVAL_AUTO, iContainingHeight, 1);
+            } else {
+                pContent->iContaining = iCrossW;
+                pContent->iContainingHeight = iContainingHeight;
+                HtmlLayoutNodeContent(pLayout, pContent, pNode);
+            }
             pItem->isContentLaid = 1;
         }
         pItem->iBase = pContent->height;
@@ -638,6 +647,8 @@ HtmlFlexLayout(pLayout, pBox, pNode)
         FlexItem *p = &aItem[ii];
         nodeGetMargins(pLayout, p->pNode, pBox->iContaining, &p->margin);
         nodeGetBoxProperties(pLayout, p->pNode, pBox->iContaining, &p->box);
+        p->isScroll = HtmlNodeIsScrollContainer(
+            HtmlNodeComputedValues(p->pNode));
         if (isColumn) {
             p->iMarginMainA = p->margin.topAuto ? 0 : p->margin.margin_top;
             p->iMarginMainB =
@@ -785,7 +796,20 @@ HtmlFlexLayout(pLayout, pBox, pNode)
         FlexItem *p = &aItem[ii];
         BoxContext *pContent = &p->content;
 
-        if (isColumn) {
+        if (isColumn && p->isScroll) {
+            /* A clip/scroll container: its used size is known now, so
+             * this is the layout that decides on scrollbars, creates
+             * them and clips the content. A measuring layout made for
+             * the base size is thrown away. */
+            int iCrossW = flexColumnCrossWidth(pLayout, pV, p, iCrossAvail);
+            if (p->isContentLaid) {
+                HtmlLayoutDiscard(pLayout, pContent);
+            }
+            HtmlLayoutOverflowContent(pLayout, pContent, p->pNode,
+                iCrossW, p->iMain, pBox->iContainingHeight, 0);
+            p->isContentLaid = 1;
+            p->iCross = iCrossW;
+        } else if (isColumn) {
             /* Content may already have been laid out for the base-size
              * measurement; the cross width is the same in both passes
              * (flexColumnCrossWidth()), so reuse it. The main
@@ -801,6 +825,12 @@ HtmlFlexLayout(pLayout, pBox, pNode)
             pContent->width = pContent->iContaining;
             p->iCross = pContent->width;
             pContent->height = p->iMain;
+        } else if (p->isScroll) {
+            /* Row, clip/scroll container: measure the cross size here;
+             * the final layout follows the stretch pass below. */
+            HtmlLayoutOverflowContent(pLayout, pContent, p->pNode,
+                p->iMain, PIXELVAL_AUTO, pBox->iContainingHeight, 1);
+            p->iCross = pContent->height;
         } else {
             memset(pContent, 0, sizeof(BoxContext));
             pContent->iContaining = p->iMain;
@@ -932,6 +962,19 @@ HtmlFlexLayout(pLayout, pBox, pNode)
                     p->content.height = p->iCross;
                 }
             }
+        }
+    }
+
+    /* Row items that are clip/scroll containers: the cross size is
+     * final now, redo the content layout at that size (scrollbar
+     * decisions, scrollbar widgets, clipping). */
+    if (!isColumn) {
+        for (ii = 0; ii < nItem; ii++) {
+            FlexItem *p = &aItem[ii];
+            if (!p->isScroll) continue;
+            HtmlLayoutDiscard(pLayout, &p->content);
+            HtmlLayoutOverflowContent(pLayout, &p->content, p->pNode,
+                p->iMain, p->iCross, pBox->iContainingHeight, 0);
         }
     }
 
