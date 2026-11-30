@@ -63,6 +63,11 @@ struct FlexItem {
     BoxContext content;      /* Laid-out content (origin 0,0) */
     int iCross;              /* Used cross size of the content box */
     int isScroll;            /* Clip/scroll container ('overflow') */
+    int iLaidHeight;         /* Column: the definite height the content in
+                              * 'content' was laid out against (what its
+                              * percentage heights and nested flex/grid
+                              * containers see), or PIXELVAL_AUTO */
+    int iContentHeight;      /* Column: content height of that layout */
 
     int isBaseline;          /* Aligned to the line's baseline (row) */
     int iAscent;             /* Margin edge -> baseline (row only) */
@@ -244,6 +249,62 @@ flexColumnCrossWidth(pLayout, pContV, pItem, iCrossAvail)
 /*
  *---------------------------------------------------------------------------
  *
+ * flexColumnMeasure --
+ *
+ *     Lay out the content of an item of a COLUMN container at its cross
+ *     (horizontal) size to find its content height, unless that has
+ *     been done already. The result is left in pItem->content,
+ *     pItem->iContentHeight and pItem->iLaidHeight.
+ *
+ *     The content is laid out against the item's own 'height' if that
+ *     is definite and against an indefinite height otherwise - NOT
+ *     against the container's height: a nested flex or grid container
+ *     would take that for its own definite size.
+ *
+ *     A clip/scroll container is only measured here (no scrollbars are
+ *     created); HtmlFlexLayout() always lays it out again.
+ *
+ *---------------------------------------------------------------------------
+ */
+static void
+flexColumnMeasure(pLayout, pContV, pItem, iCrossAvail, iContainingHeight)
+    LayoutContext *pLayout;
+    HtmlComputedValues *pContV;  /* Container computed values */
+    FlexItem *pItem;
+    int iCrossAvail;             /* Container content width */
+    int iContainingHeight;       /* For %-heights of the item */
+{
+    HtmlNode *pNode = pItem->pNode;
+    BoxContext *pContent = &pItem->content;
+    int iCrossW;
+
+    if (pItem->isContentLaid || pLayout->minmaxTest) return;
+
+    iCrossW = flexColumnCrossWidth(pLayout, pContV, pItem, iCrossAvail);
+    memset(pContent, 0, sizeof(BoxContext));
+    if (pItem->isScroll) {
+        HtmlLayoutOverflowContent(pLayout, pContent, pNode,
+            iCrossW, PIXELVAL_AUTO, iContainingHeight, 1);
+        pItem->iLaidHeight = PIXELVAL_AUTO;
+    } else {
+        HtmlComputedValues *pV = HtmlNodeComputedValues(pNode);
+        int iOwnH = PIXELVAL(pV, HEIGHT, iContainingHeight);
+        if (iOwnH != PIXELVAL_AUTO) {
+            iOwnH = boxSizingSubtract(pLayout, pNode, -1, iOwnH, 1);
+            iOwnH = MAX(0, iOwnH);
+        }
+        pContent->iContaining = iCrossW;
+        pContent->iContainingHeight = iOwnH;
+        HtmlLayoutNodeContent(pLayout, pContent, pNode);
+        pItem->iLaidHeight = iOwnH;
+    }
+    pItem->iContentHeight = pContent->height;
+    pItem->isContentLaid = 1;
+}
+
+/*
+ *---------------------------------------------------------------------------
+ *
  * flexItemBaseSize --
  *
  *     Determine the flex base size and the main-axis min/max bounds of
@@ -298,41 +359,50 @@ flexItemBaseSize(pLayout, pContV, pItem, isColumn, iMainAvail, iCrossAvail,
     } else {
         /* Content-based column height: lay the item out at its cross
          * (horizontal) size and measure. The layout result is kept
-         * and re-used when the items are drawn (the cross width does
-         * not change; only the main size is imposed). */
-        BoxContext *pContent = &pItem->content;
-        int iCrossW = flexColumnCrossWidth(
-            pLayout, pContV, pItem, iCrossAvail);
-        memset(pContent, 0, sizeof(BoxContext));
-        if (pLayout->minmaxTest == 0) {
-            if (pItem->isScroll) {
-                /* Measure only; HtmlFlexLayout() lays a clip/scroll
-                 * container out again at its resolved main size. */
-                HtmlLayoutOverflowContent(pLayout, pContent, pNode,
-                    iCrossW, PIXELVAL_AUTO, iContainingHeight, 1);
-            } else {
-                pContent->iContaining = iCrossW;
-                pContent->iContainingHeight = iContainingHeight;
-                HtmlLayoutNodeContent(pLayout, pContent, pNode);
-            }
-            pItem->isContentLaid = 1;
-        }
-        pItem->iBase = pContent->height;
+         * and re-used when the items are drawn, unless the item ends
+         * up with a different main size (see HtmlFlexLayout()). */
+        flexColumnMeasure(pLayout, pContV, pItem, iCrossAvail,
+            iContainingHeight);
+        pItem->iBase = pItem->iContentHeight;
     }
 
     /* Main-axis min/max bounds */
     if (isColumn) {
         int iMinH = PIXELVAL(pV, MIN_HEIGHT, iContainingHeight);
         int iMaxH = PIXELVAL(pV, MAX_HEIGHT, iContainingHeight);
-        if (iMinH < MAX_PIXELVAL) iMinH = 0;
-        if (iMinH != 0) {
-            iMinH = boxSizingSubtract(pLayout, pNode, -1, iMinH, 1);
-        }
-        pItem->iMin = MAX(0, iMinH);
         if (iMaxH != PIXELVAL_NONE && iMaxH >= MAX_PIXELVAL) {
             pItem->iMax = boxSizingSubtract(pLayout, pNode, -1, iMaxH, 1);
         } else {
             pItem->iMax = PIXELVAL_NONE;
+        }
+        if (iMinH >= MAX_PIXELVAL) {
+            /* A specified 'min-height' - including the "min-height:0"
+             * idiom that lets an item shrink below its content. */
+            iMinH = boxSizingSubtract(pLayout, pNode, -1, iMinH, 1);
+            pItem->iMin = MAX(0, iMinH);
+        } else if (pItem->isScroll || iMainAvail == PIXELVAL_AUTO) {
+            /* "min-height:auto" is zero for a scroll container
+             * (css-flexbox 4.5). With an indefinite main size nothing
+             * shrinks, so the minimum is not needed at all. */
+            pItem->iMin = 0;
+        } else {
+            /* The automatic minimum size: the content height, capped
+             * by a definite 'height' and by 'max-height'. This is
+             * what keeps a plain item from being squashed (its
+             * content would spill over the following items). */
+            int iAutoMin;
+            int iSpecH = PIXELVAL(pV, HEIGHT, iContainingHeight);
+            flexColumnMeasure(pLayout, pContV, pItem, iCrossAvail,
+                iContainingHeight);
+            iAutoMin = pItem->iContentHeight;
+            if (iSpecH != PIXELVAL_AUTO) {
+                iSpecH = boxSizingSubtract(pLayout, pNode, -1, iSpecH, 1);
+                iAutoMin = MIN(iAutoMin, MAX(0, iSpecH));
+            }
+            if (pItem->iMax != PIXELVAL_NONE) {
+                iAutoMin = MIN(iAutoMin, MAX(0, pItem->iMax));
+            }
+            pItem->iMin = MAX(0, iAutoMin);
         }
     } else {
         int iMinW = PIXELVAL(pV, MIN_WIDTH, iPctBase);
@@ -345,7 +415,6 @@ flexItemBaseSize(pLayout, pContV, pItem, isColumn, iMainAvail, iCrossAvail,
         blockMinMaxWidth(pLayout, pNode, &iMinContent, 0);
         iAutoMin = iMinContent;
 
-        iMinW = boxSizingSubtract(pLayout, pNode, iCrossAvail, iMinW, 0);
         iMaxW = boxSizingSubtract(pLayout, pNode, iCrossAvail, iMaxW, 0);
 
         if (iMaxW != PIXELVAL_NONE) {
@@ -362,7 +431,17 @@ flexItemBaseSize(pLayout, pContV, pItem, isColumn, iMainAvail, iCrossAvail,
                 iAutoMin = MIN(iAutoMin, MAX(0, iSpecW));
             }
         }
-        pItem->iMin = MAX(MAX(0, iMinW), iAutoMin);
+        if (iMinW >= MAX_PIXELVAL) {
+            /* A specified 'min-width' replaces the automatic minimum
+             * (this is the "min-width:0" idiom). */
+            iMinW = boxSizingSubtract(pLayout, pNode, iCrossAvail, iMinW, 0);
+            pItem->iMin = MAX(0, iMinW);
+        } else if (pItem->isScroll) {
+            /* "min-width:auto" is zero for a scroll container */
+            pItem->iMin = 0;
+        } else {
+            pItem->iMin = MAX(0, iAutoMin);
+        }
     }
 
     /* Hypothetical main size = base clamped by min/max */
@@ -625,15 +704,18 @@ HtmlFlexLayout(pLayout, pBox, pNode)
     }
 
     if (isColumn) {
+        /* Callers that have no height to offer (inline-block, absolute
+         * positioning, table cells...) leave iContainingHeight zero, so
+         * zero has to mean "indefinite" here. */
         iMainAvail = pBox->iContainingHeight;
-        if (iMainAvail < MAX_PIXELVAL) iMainAvail = PIXELVAL_AUTO;
+        if (iMainAvail <= 0) iMainAvail = PIXELVAL_AUTO;
         iCrossAvail = pBox->iContaining;
         iCrossContainer = pBox->iContaining;
     } else {
         iMainAvail = pBox->iContaining;
         iCrossAvail = pBox->iContaining;  /* %-margins resolve vs width */
         iCrossContainer = pBox->iContainingHeight;
-        if (iCrossContainer < MAX_PIXELVAL) iCrossContainer = PIXELVAL_AUTO;
+        if (iCrossContainer <= 0) iCrossContainer = PIXELVAL_AUTO;
     }
 
     /* Wrapping requires a definite main size to break lines against */
@@ -811,19 +893,34 @@ HtmlFlexLayout(pLayout, pBox, pNode)
             p->iCross = iCrossW;
         } else if (isColumn) {
             /* Content may already have been laid out for the base-size
-             * measurement; the cross width is the same in both passes
-             * (flexColumnCrossWidth()), so reuse it. The main
-             * (vertical) size is simply imposed. */
-            if (!p->isContentLaid) {
-                memset(pContent, 0, sizeof(BoxContext));
-                pContent->iContaining =
-                    flexColumnCrossWidth(pLayout, pV, p, iCrossAvail);
-                pContent->iContainingHeight = pBox->iContainingHeight;
-                HtmlLayoutNodeContent(pLayout, pContent, p->pNode);
-                p->isContentLaid = 1;
+             * or automatic-minimum measurement; the cross width is the
+             * same in both passes (flexColumnCrossWidth()). That layout
+             * is reused unless flexing gave the item a main size other
+             * than its content height: the main size is definite then,
+             * and the content (percentage heights, a nested flex or
+             * grid container) has to be laid out against it. */
+            int iCrossW = flexColumnCrossWidth(pLayout, pV, p, iCrossAvail);
+            if (
+                p->isContentLaid && iMainAvail != PIXELVAL_AUTO &&
+                p->iLaidHeight != p->iMain && p->iContentHeight != p->iMain
+            ) {
+                HtmlLayoutDiscard(pLayout, pContent);
+                p->isContentLaid = 0;
             }
-            pContent->width = pContent->iContaining;
-            p->iCross = pContent->width;
+            if (!p->isContentLaid) {
+                if (iMainAvail != PIXELVAL_AUTO) {
+                    memset(pContent, 0, sizeof(BoxContext));
+                    pContent->iContaining = iCrossW;
+                    pContent->iContainingHeight = p->iMain;
+                    HtmlLayoutNodeContent(pLayout, pContent, p->pNode);
+                    p->isContentLaid = 1;
+                } else {
+                    flexColumnMeasure(pLayout, pV, p, iCrossAvail,
+                        pBox->iContainingHeight);
+                }
+            }
+            pContent->width = iCrossW;
+            p->iCross = iCrossW;
             pContent->height = p->iMain;
         } else if (p->isScroll) {
             /* Row, clip/scroll container: measure the cross size here;

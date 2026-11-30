@@ -437,5 +437,144 @@ tcltest::test overflow-5.8 {rows spanned by a non-scrolling item keep room for i
   list [ov::height s] [ov::height i] [ov::height j]
 } -result {500 250 250}
 
+#---------------------------------------------------------------------
+# overflow-6.*: the "app shell" page this work is about, and the flex
+# sizing rules it depends on (css-flexbox 4.5: 'min-height:auto' is the
+# content height for a plain item and zero for a scroll container).
+
+namespace eval ov {
+    variable shellcss {
+        #c    { display: grid; grid-template-columns: 280px 1fr;
+                height: 100vh; overflow: hidden }
+        #side { overflow-y: auto; display: flex; flex-direction: column }
+        #main { overflow-y: auto; padding: 40px }
+        #sc a { display: block; height: 30px }
+    }
+    variable shellhtml "<div id=\"c\"><nav id=\"side\"><div id=\"sc\">[
+        string repeat {<a href="#target">link</a>} 60
+    ]</div></nav><div id=\"main\"><div style=\"height:3000px\">filler</div><p id=\"target\" style=\"height:20px\">target</p></div></div>"
+}
+
+tcltest::test overflow-6.1 {app shell: one viewport high, both columns scroll} -body {
+  ov::page $ov::shellcss $ov::shellhtml
+  list [ov::bbox c] [ov::bbox side] [ov::bbox main] [ov::docview] \
+       [ov::view side] [ov::view main] [ov::height sc]
+} -result {{0 0 800 600} {0 0 280 600} {280 0 800 600} {0.0 1.0} {0.000 0.333} {0.000 0.172} 1800}
+
+tcltest::test overflow-6.2 {app shell follows the viewport height} -body {
+  ov::page $ov::shellcss $ov::shellhtml
+  ov::resize 800 300
+  list [ov::bbox c] [ov::bbox side] [ov::bbox main] [ov::docview] [ov::height sc]
+} -result {{0 0 800 300} {0 0 280 300} {280 0 800 300} {0.0 1.0} 1800}
+
+tcltest::test overflow-6.3 {app shell without a height: content-sized, the document scrolls} -body {
+  ov::page "$ov::shellcss #c { height: auto }" $ov::shellhtml
+  # #main: 3000 + 20 content + 2 * 40 padding. #side is stretched.
+  list [ov::bbox c] [ov::bbox side] [ov::bbox main] [ov::view side] \
+       [ov::view main] [ov::height sc] [.ov bbox]
+} -result {{0 0 800 3100} {0 0 280 3100} {280 0 800 3100} {} {} 1800 {0 0 800 3100}}
+
+tcltest::test overflow-6.4 {app shell: [pathName yview node] scrolls the column} -body {
+  ov::page $ov::shellcss $ov::shellhtml
+  .ov yview [ov::node target]
+  update
+  lassign [ov::bbox target] x1 y1 x2 y2
+  set hit [lindex [.ov node [expr {$x1 + 2}] [expr {$y1 + 2}]] 0]
+  set in 0
+  for {set n $hit} {$n ne ""} {set n [$n parent]} {
+    if {$n eq [ov::node target]} { set in 1 }
+  }
+  list [expr {[lindex [ov::view main] 0] > 0}] [lindex [ov::view main] 1] \
+       [expr {$y1 >= 0 && $y2 <= 600}] [ov::docview] $in [ov::view side]
+} -result {1 1.000 1 {0.0 1.0} 1 {0.000 0.333}}
+
+tcltest::test overflow-6.5 {column flexbox: a flexed scroll container takes the leftover} -body {
+  ov::page {
+    #c { display: flex; flex-direction: column; height: 300px }
+    #i { flex: 1; overflow: auto }
+  } "<div id=\"c\"><div id=\"h\" style=\"height:50px\">head</div><div id=\"i\">$ov::tall</div><div id=\"f\" style=\"height:30px\">foot</div></div>"
+  list [ov::bbox h] [ov::bbox i] [ov::bbox f] [ov::view i] [ov::docview]
+} -result {{0 0 800 50} {0 50 800 270} {0 270 800 300} {0.000 0.073} {0.0 1.0}}
+
+tcltest::test overflow-6.6 {column flexbox: a content-sized scroll container shrinks to fit} -body {
+  # Without "flex:none" the 50px header would shrink too, down to
+  # its content height - the same as in a browser.
+  ov::page {
+    #c { display: flex; flex-direction: column; height: 300px }
+    #h { flex: none; height: 50px }
+    #i { overflow: auto }
+  } "<div id=\"c\"><div id=\"h\">head</div><div id=\"i\">$ov::tall</div></div>"
+  list [ov::bbox h] [ov::bbox i] [ov::view i]
+} -result {{0 0 800 50} {0 50 800 300} {0.000 0.083}}
+
+tcltest::test overflow-6.7 {column flexbox: a plain item is not squashed; min-height:0 allows it} -body {
+  set r {}
+  foreach decl {{} {min-height: 0}} {
+    ov::page "
+      #c { display: flex; flex-direction: column; height: 300px }
+      #i { $decl }
+      #j { flex: none; height: 40px }
+    " "<div id=\"c\"><div id=\"i\"><div style=\"height:500px\">i</div></div><div id=\"j\">j</div></div>"
+    lappend r [ov::bbox i] [ov::bbox j]
+  }
+  set r
+} -result {{0 0 800 500} {0 500 800 540} {0 0 800 260} {0 260 800 300}}
+
+tcltest::test overflow-6.8 {a nested flex container gets its own height, not the outer one} -body {
+  # #h is a row flexbox inside a 600px column flexbox: it must be as
+  # high as its content, and #m gets the rest.
+  ov::page {
+    #c { display: flex; flex-direction: column; height: 600px }
+    #h { display: flex }
+    #m { flex: 1 }
+  } {<div id="c"><div id="h"><div style="height:40px; width:50px">h</div></div><div id="m">m</div></div>}
+  list [ov::bbox h] [ov::bbox m]
+} -result {{0 0 800 40} {0 40 800 600}}
+
+tcltest::test overflow-6.9 {a column flexbox with no height to resolve against keeps its items} -body {
+  # inline-flex and absolutely positioned containers are laid out
+  # without a containing height.
+  set r {}
+  foreach decl {{display: inline-flex} {display: flex; position: absolute}} {
+    ov::page "
+      #c { $decl; flex-direction: column }
+      #c > div { height: 50px; width: 60px }
+    " {<div id="c"><div id="a">a</div><div id="b">b</div></div>}
+    lappend r [ov::height c] [ov::height a] [ov::height b]
+  }
+  set r
+} -result {100 50 50 100 50 50}
+
+tcltest::test overflow-6.10 {min-width/min-height: "auto" is the initial value and can be set} -body {
+  ov::page {
+    #a { min-height: 0; min-width: 10px }
+    #b { min-height: 5px; min-height: auto }
+  } {<div id="a">a</div><div id="b">b</div><div id="c">c</div>}
+  list [ov::prop a min-height] [ov::prop a min-width] [ov::prop b min-height] \
+       [ov::prop c min-height] [ov::prop c min-width] [ov::height c]
+} -match glob -result {0px 10px auto auto auto *}
+
+tcltest::test overflow-6.11 {row flexbox: min-width:auto is zero for a scroll container} -body {
+  set r {}
+  foreach decl {{} {overflow: auto} {min-width: 0}} {
+    ov::page "
+      #c { display: flex; width: 300px }
+      #a { $decl }
+      #b { flex: none; width: 100px }
+    " {<div id="c"><div id="a"><div style="width:1000px; height:20px">wide</div></div><div id="b">b</div></div>}
+    lassign [ov::bbox a] x1 y1 x2 y2
+    lappend r [expr {$x2 - $x1}]
+  }
+  set r
+} -result {1000 200 200}
+
+tcltest::test overflow-6.12 {grid: min-height:0 lets a plain item's row shrink} -body {
+  ov::page {
+    #c { display: grid; height: 300px }
+    #i { min-height: 0 }
+  } "<div id=\"c\"><div id=\"i\">$ov::tall</div><div id=\"j\" style=\"height:40px\">j</div></div>"
+  list [ov::bbox i] [ov::bbox j]
+} -result {{0 0 800 260} {0 260 800 300}}
+
 ov::finish
 finish_test

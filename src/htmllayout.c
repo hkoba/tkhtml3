@@ -656,8 +656,11 @@ considerMinMaxWidth(pNode, iContaining, piWidth)
         iMinWidth = PIXELVAL(pV, MIN_WIDTH, iContaining);
         iMaxWidth = PIXELVAL(pV, MAX_WIDTH, iContaining);
 
+        /* "min-width:auto" (the initial value, CSS Sizing 3) is zero
+         * everywhere except for flex and grid items, whose engines
+         * read the property themselves. */
+        if (iMinWidth < MAX_PIXELVAL) iMinWidth = 0;
         assert(iMaxWidth == PIXELVAL_NONE || iMaxWidth >= MAX_PIXELVAL);
-        assert(iMinWidth >= MAX_PIXELVAL);
 
         iMinWidth = boxSizingSubtract(0, pNode, iContaining, iMinWidth, 0);
         iMaxWidth = boxSizingSubtract(0, pNode, iContaining, iMaxWidth, 0);

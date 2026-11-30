@@ -81,6 +81,8 @@ struct GridItem {
 
     BoxContext content;      /* Laid-out content (origin 0,0) */
     int iOuterHeight;        /* Used height incl. box + margins */
+    int iMeasuredHeight;     /* Content-box height of the first layout */
+    int isNested;            /* Item is itself a flex or grid container */
     int iMinOuterHeight;     /* Smallest height the item's row may shrink
                               * to: iOuterHeight, but only the specified
                               * 'min-height' for a scroll container
@@ -792,7 +794,9 @@ HtmlGridLayout(pLayout, pBox, pNode)
     int ii, cc, rr;
     int iContainH = pBox->iContainingHeight;
 
-    if (iContainH < MAX_PIXELVAL) iContainH = PIXELVAL_AUTO;
+    /* Zero means "indefinite" too: callers with no height to offer
+     * (inline-block, absolute positioning...) leave the field zero. */
+    if (iContainH <= 0) iContainH = PIXELVAL_AUTO;
 
     if (nChild == 0) return 1;
     aItem = (GridItem *)HtmlClearAlloc(
@@ -932,6 +936,25 @@ HtmlGridLayout(pLayout, pBox, pNode)
             memset(pContent, 0, sizeof(BoxContext));
             pContent->iContaining = iContentW;
             pContent->iContainingHeight = pBox->iContainingHeight;
+            p->isNested = (
+                pIV->eDisplay == CSS_CONST_FLEX ||
+                pIV->eDisplay == CSS_CONST_INLINE_FLEX ||
+                pIV->eDisplay == CSS_CONST_GRID ||
+                pIV->eDisplay == CSS_CONST_INLINE_GRID
+            );
+            if (p->isNested) {
+                /* A nested flex/grid container reads iContainingHeight
+                 * as its OWN definite height. Give it that (or "auto")
+                 * rather than this container's height; the draw stage
+                 * lays it out again if stretching changes its height. */
+                int iOwnH = PIXELVAL(pIV, HEIGHT, pBox->iContainingHeight);
+                if (iOwnH != PIXELVAL_AUTO) {
+                    iOwnH = boxSizingSubtract(
+                        pLayout, p->pNode, -1, iOwnH, 1);
+                    iOwnH = MAX(0, iOwnH);
+                }
+                pContent->iContainingHeight = iOwnH;
+            }
             HtmlLayoutNodeContent(pLayout, pContent, p->pNode);
             pContent->width = iContentW;
 
@@ -939,23 +962,30 @@ HtmlGridLayout(pLayout, pBox, pNode)
                 p->pNode, pContent->height, pBox->iContainingHeight);
             pContent->height = iH;
         }
+        p->iMeasuredHeight = iH;
         p->iOuterHeight = iH + p->box.iTop + p->box.iBottom
             + (p->margin.topAuto ? 0 : p->margin.margin_top)
             + (p->margin.bottomAuto ? 0 : p->margin.margin_bottom);
 
         /* The automatic minimum size of a scroll container is zero
-         * (css-grid 6.6): its row may shrink below the content height,
-         * down to a specified 'min-height'. Anything else keeps its
-         * row at content height. */
+         * (css-grid 6.6): its row may shrink below the content height.
+         * A specified 'min-height' replaces the automatic minimum for
+         * any item ("min-height:0" lets a plain item's row shrink).
+         * Everything else keeps its row at content height. */
         p->iMinOuterHeight = p->iOuterHeight;
-        if (HtmlNodeIsScrollContainer(pIV)) {
+        {
             int iMinH = PIXELVAL(pIV, MIN_HEIGHT, pBox->iContainingHeight);
-            if (iMinH < MAX_PIXELVAL) iMinH = 0;
-            if (iMinH != 0) {
-                iMinH = boxSizingSubtract(pLayout, p->pNode, -1, iMinH, 1);
+            int isSpecified = (iMinH >= MAX_PIXELVAL);
+            if (isSpecified || HtmlNodeIsScrollContainer(pIV)) {
+                if (isSpecified) {
+                    iMinH = boxSizingSubtract(
+                        pLayout, p->pNode, -1, iMinH, 1);
+                } else {
+                    iMinH = 0;
+                }
+                iMinH = MIN(MAX(0, iMinH), iH);
+                p->iMinOuterHeight = p->iOuterHeight - iH + iMinH;
             }
-            iMinH = MIN(MAX(0, iMinH), iH);
-            p->iMinOuterHeight = p->iOuterHeight - iH + iMinH;
         }
     }
 
@@ -1140,9 +1170,11 @@ HtmlGridLayout(pLayout, pBox, pNode)
                 - iMarginT - iMarginB;
             if (iStretched > p->content.height) {
                 p->content.height = iStretched;
-            } else if (HtmlNodeIsScrollContainer(pIV)) {
-                /* A scroll container takes the area height even when
-                 * that is less than its content - it scrolls. */
+            } else if (p->iMinOuterHeight < p->iOuterHeight) {
+                /* A scroll container (or an item with a specified
+                 * 'min-height') takes the area height even when that
+                 * is less than its content - it scrolls (or its
+                 * content overflows the box). */
                 p->content.height = MAX(0, iStretched);
             }
         } else if (eAlign == CSS_CONST_CENTER) {
@@ -1161,6 +1193,19 @@ HtmlGridLayout(pLayout, pBox, pNode)
             HtmlLayoutDiscard(pLayout, &p->content);
             HtmlLayoutOverflowContent(pLayout, &p->content, p->pNode,
                 iW, iH, pBox->iContainingHeight, 0);
+        } else if (p->isNested && p->content.height != p->iMeasuredHeight) {
+            /* A nested flex/grid container whose height was changed by
+             * stretching: its height is definite now, lay its content
+             * out against it. */
+            int iW = p->content.width;
+            int iH = p->content.height;
+            HtmlLayoutDiscard(pLayout, &p->content);
+            memset(&p->content, 0, sizeof(BoxContext));
+            p->content.iContaining = iW;
+            p->content.iContainingHeight = iH;
+            HtmlLayoutNodeContent(pLayout, &p->content, p->pNode);
+            p->content.width = iW;
+            p->content.height = iH;
         }
 
         x1 = aCol[p->iCol].iOffset
