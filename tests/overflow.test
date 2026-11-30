@@ -576,5 +576,78 @@ tcltest::test overflow-6.12 {grid: min-height:0 lets a plain item's row shrink} 
   list [ov::bbox i] [ov::bbox j]
 } -result {{0 0 800 260} {0 260 800 300}}
 
+#---------------------------------------------------------------------
+# overflow-7.*: row flexbox cross size (css-flexbox 9.4 step 8): the
+# line of a single-line container with a definite height is exactly
+# that high, and stretched items with it.
+
+tcltest::test overflow-7.1 {flexed scroll container in a definite-height row scrolls} -body {
+  ov::page {
+    #c { display: flex; height: 300px }
+    #i { flex: 1; overflow: auto }
+  } "<div id=\"c\"><div id=\"i\">$ov::tall</div></div><p id=\"after\">after</p>"
+  list [ov::bbox c] [ov::bbox i] [ov::view i] [lindex [ov::bbox after] 1] [ov::docview]
+} -result {{0 0 800 300} {0 0 800 300} {0.000 0.100} 300 {0.0 1.0}}
+
+tcltest::test overflow-7.2 {a plain stretched item is as high as the line; its content overflows} -body {
+  ov::page {
+    #c { display: flex; height: 300px }
+    #i { flex: 1 }
+  } {<div id="c"><div id="i"><div id="k" style="height:500px">k</div></div></div>}
+  list [ov::bbox c] [ov::bbox i] [ov::height k] [ov::view i]
+} -result {{0 0 800 300} {0 0 800 300} 500 {}}
+
+tcltest::test overflow-7.3 {indefinite-height row: the line is as high as its tallest item} -body {
+  ov::page {
+    #c { display: flex }
+    #i { flex: 1; overflow: auto }
+    #j { flex: 1 }
+  } "<div id=\"c\"><div id=\"i\">$ov::tall</div><div id=\"j\">j</div></div>"
+  list [ov::bbox c] [ov::bbox i] [ov::bbox j] [ov::view i]
+} -result {{0 0 800 3000} {0 0 400 3000} {400 0 800 3000} {}}
+
+tcltest::test overflow-7.4 {flexbox app shell: header, then a row of two scrolling columns} -body {
+  ov::page {
+    #app  { display: flex; flex-direction: column; height: 100vh }
+    #head { display: flex; flex: none }
+    #body { display: flex; flex: 1; min-height: 0 }
+    #side { width: 200px; flex: none; overflow-y: auto }
+    #main { flex: 1; overflow-y: auto }
+  } "<div id=\"app\"><div id=\"head\"><div style=\"height:40px; width:100px\">logo</div></div><div id=\"body\"><div id=\"side\"><div style=\"height:1200px\">side</div></div><div id=\"main\">$ov::tall<p id=\"target\" style=\"height:20px\">target</p></div></div></div>"
+  set r [list [ov::bbox head] [ov::bbox body] [ov::bbox side] [ov::bbox main] \
+      [ov::docview] [ov::view side] [expr {[ov::view main] ne ""}]]
+  .ov yview [ov::node target]
+  update
+  lassign [ov::bbox target] x1 y1 x2 y2
+  lappend r [expr {$y1 >= 40 && $y2 <= 600}] [ov::docview] [ov::view side]
+} -result {{0 0 800 40} {0 40 800 600} {0 40 200 600} {200 40 800 600} {0.0 1.0} {0.000 0.467} 1 1 {0.0 1.0} {0.000 0.467}}
+
+tcltest::test overflow-7.5 {max-height limits a stretched item} -body {
+  ov::page {
+    #c { display: flex; height: 300px }
+    #i { flex: 1; max-height: 100px }
+    #j { flex: 1 }
+  } {<div id="c"><div id="i">i</div><div id="j">j</div></div>}
+  list [ov::height i] [ov::height j]
+} -result {100 300}
+
+tcltest::test overflow-7.6 {percentage heights resolve against a stretched item} -body {
+  ov::page {
+    #c { display: flex; height: 300px }
+    #i { flex: 1; padding: 10px 0 }
+    #k { height: 50% }
+  } {<div id="c"><div id="i"><div id="k">k</div></div></div>}
+  list [ov::bbox i] [ov::bbox k]
+} -result {{0 0 800 300} {0 10 800 150}}
+
+tcltest::test overflow-7.7 {an item with its own height is not stretched; alignment uses the container height} -body {
+  ov::page {
+    #c { display: flex; height: 300px; align-items: center }
+    #i { height: 100px; width: 50px }
+    #j { width: 50px }
+  } {<div id="c"><div id="i">i</div><div id="j"><div style="height:40px">j</div></div></div>}
+  list [ov::bbox i] [ov::bbox j]
+} -result {{0 100 50 200} {50 130 100 170}}
+
 ov::finish
 finish_test

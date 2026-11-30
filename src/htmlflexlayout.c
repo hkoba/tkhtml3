@@ -63,6 +63,8 @@ struct FlexItem {
     BoxContext content;      /* Laid-out content (origin 0,0) */
     int iCross;              /* Used cross size of the content box */
     int isScroll;            /* Clip/scroll container ('overflow') */
+    int isFinal;             /* Row, isScroll: 'content' is the final
+                              * (non-measuring) layout already */
     int iLaidHeight;         /* Column: the definite height the content in
                               * 'content' was laid out against (what its
                               * percentage heights and nested flex/grid
@@ -244,6 +246,50 @@ flexColumnCrossWidth(pLayout, pContV, pItem, iCrossAvail)
     iCrossW = MAX(0, iCrossW);
     considerMinMaxWidth(pNode, iCrossAvail, &iCrossW);
     return iCrossW;
+}
+
+/*
+ *---------------------------------------------------------------------------
+ *
+ * flexRowItemHeight --
+ *
+ *     The content-box height of an item of a ROW container if it is
+ *     known before the item's content is laid out, else PIXELVAL_AUTO.
+ *     It is known if the item has a definite 'height', or if it is
+ *     going to be stretched to the single line of a container with a
+ *     definite cross size (css-flexbox 9.4 step 8 makes that line as
+ *     high as the container, whatever the items contain).
+ *
+ *     This is the height the item's own content is laid out against:
+ *     percentage heights inside it, and a nested flex/grid container.
+ *
+ *---------------------------------------------------------------------------
+ */
+static int
+flexRowItemHeight(pContV, pItem, iLineCross, iContainingHeight)
+    HtmlComputedValues *pContV;  /* Container computed values */
+    FlexItem *pItem;
+    int iLineCross;              /* Known cross size of the item's line,
+                                  * or PIXELVAL_AUTO */
+    int iContainingHeight;       /* For %-heights of the item */
+{
+    HtmlNode *pNode = pItem->pNode;
+    HtmlComputedValues *pV = HtmlNodeComputedValues(pNode);
+
+    if (PIXELVAL(pV, HEIGHT, iContainingHeight) != PIXELVAL_AUTO) {
+        return getHeight(pNode, 0, iContainingHeight);
+    }
+    if (
+        iLineCross != PIXELVAL_AUTO &&
+        itemAlign(pContV, pV) == CSS_CONST_STRETCH &&
+        !pItem->margin.topAuto && !pItem->margin.bottomAuto
+    ) {
+        int iStretched = iLineCross
+            - pItem->box.iTop - pItem->box.iBottom
+            - pItem->margin.margin_top - pItem->margin.margin_bottom;
+        return getHeight(pNode, MAX(0, iStretched), iContainingHeight);
+    }
+    return PIXELVAL_AUTO;
 }
 
 /*
@@ -922,21 +968,37 @@ HtmlFlexLayout(pLayout, pBox, pNode)
             pContent->width = iCrossW;
             p->iCross = iCrossW;
             pContent->height = p->iMain;
-        } else if (p->isScroll) {
-            /* Row, clip/scroll container: measure the cross size here;
-             * the final layout follows the stretch pass below. */
-            HtmlLayoutOverflowContent(pLayout, pContent, p->pNode,
-                p->iMain, PIXELVAL_AUTO, pBox->iContainingHeight, 1);
-            p->iCross = pContent->height;
         } else {
-            memset(pContent, 0, sizeof(BoxContext));
-            pContent->iContaining = p->iMain;
-            pContent->iContainingHeight = pBox->iContainingHeight;
-            HtmlLayoutNodeContent(pLayout, pContent, p->pNode);
-            pContent->width = p->iMain;
-            p->iCross = getHeight(
-                p->pNode, pContent->height, pBox->iContainingHeight);
-            pContent->height = p->iCross;
+            /* Row. The item's height may be known already (definite
+             * 'height', or stretched to the single line of a
+             * definite-height container) - that is what its content is
+             * laid out against. */
+            int iItemH = flexRowItemHeight(pV, p,
+                isWrap ? PIXELVAL_AUTO : iCrossContainer,
+                pBox->iContainingHeight);
+            if (p->isScroll && iItemH != PIXELVAL_AUTO) {
+                /* Clip/scroll container of known height: this is the
+                 * final layout (scrollbars, clipping) right away. */
+                HtmlLayoutOverflowContent(pLayout, pContent, p->pNode,
+                    p->iMain, iItemH, pBox->iContainingHeight, 0);
+                p->iCross = iItemH;
+                p->isFinal = 1;
+            } else if (p->isScroll) {
+                /* Measure the cross size here; the final layout
+                 * follows the stretch pass below. */
+                HtmlLayoutOverflowContent(pLayout, pContent, p->pNode,
+                    p->iMain, PIXELVAL_AUTO, pBox->iContainingHeight, 1);
+                p->iCross = pContent->height;
+            } else {
+                memset(pContent, 0, sizeof(BoxContext));
+                pContent->iContaining = p->iMain;
+                pContent->iContainingHeight = iItemH;
+                HtmlLayoutNodeContent(pLayout, pContent, p->pNode);
+                pContent->width = p->iMain;
+                p->iCross = getHeight(
+                    p->pNode, pContent->height, pBox->iContainingHeight);
+                pContent->height = p->iCross;
+            }
         }
     }
 
@@ -1003,7 +1065,12 @@ HtmlFlexLayout(pLayout, pBox, pNode)
 
     if (!isWrap) {
         if (iCrossContainer != PIXELVAL_AUTO) {
-            aLine[0].iCross = MAX(aLine[0].iCross, iCrossContainer);
+            /* css-flexbox 9.4 step 8: the line of a single-line
+             * container with a definite cross size IS that size, even
+             * when an item's content is larger (the item then
+             * overflows its box, or scrolls if it is a scroll
+             * container). */
+            aLine[0].iCross = iCrossContainer;
         }
         aLine[0].iCrossOff = 0;
         iTotalCross = aLine[0].iCross;
@@ -1052,10 +1119,16 @@ HtmlFlexLayout(pLayout, pBox, pNode)
                         == PIXELVAL_AUTO &&
                     !p->margin.topAuto && !p->margin.bottomAuto
                 ) {
+                    /* The used cross size of a stretched item is the
+                     * line's, clamped by min-/max-height - also when
+                     * that is less than the item's content (only
+                     * possible in the single-line definite case; other
+                     * lines are at least as high as their items). */
                     int iStretched = pLine->iCross
                         - p->box.iTop - p->box.iBottom
                         - p->margin.margin_top - p->margin.margin_bottom;
-                    p->iCross = MAX(p->iCross, iStretched);
+                    p->iCross = getHeight(p->pNode, MAX(0, iStretched),
+                        pBox->iContainingHeight);
                     p->content.height = p->iCross;
                 }
             }
@@ -1068,7 +1141,7 @@ HtmlFlexLayout(pLayout, pBox, pNode)
     if (!isColumn) {
         for (ii = 0; ii < nItem; ii++) {
             FlexItem *p = &aItem[ii];
-            if (!p->isScroll) continue;
+            if (!p->isScroll || p->isFinal) continue;
             HtmlLayoutDiscard(pLayout, &p->content);
             HtmlLayoutOverflowContent(pLayout, &p->content, p->pNode,
                 p->iMain, p->iCross, pBox->iContainingHeight, 0);
