@@ -81,6 +81,43 @@ render). This is exactly the chain the Acid2 eyes depend on:
   the nodes with real Tk widgets via `$node replace` (minhtmltk0's
   form.tcl is the reference).
 
+## Scroll containers (`overflow: auto | scroll`)
+
+The widget lays out and paints scroll containers and gives each one
+its own scrollbar widgets (`::tkhtml::vscrollbar` /
+`::tkhtml::hscrollbar` in tkhtml.tcl create them - redefine the procs
+to restyle the bars). That is all it does: like everything else, the
+*events* are the host's job. A page built as an "app shell" (a
+viewport-high grid or flexbox whose children scroll) never scrolls the
+document at all, so a host that only drives `$html yview` leaves such
+a page stuck. What a host has to do:
+
+* **Wheel / keys**: find the node under the pointer with
+  `$html node $x $y` (the hit test already honours scroll offsets and
+  clipping), walk up with `$node parent` until `$node yview` returns
+  something other than `""` (not a scroll container) or `0.0 1.0`
+  (nothing to scroll), and call `$node yview scroll N units|pages`
+  there. If the pair it returns did not change (the container is at
+  its end) continue with the next ancestor, and finally with
+  `$html yview`. Text nodes answer `""` too, so the walk can start at
+  whatever `node` returned.
+* **`#fragment` jumps**: `$html yview $node` scrolls every enclosing
+  scroll container (innermost first, clamped) and then the document.
+  Nothing else to do.
+* **Geometry**: `$html bbox $node` reports where a node is displayed
+  *now* (shifted by the offsets of its scroll containers, not clipped).
+  Subtract the document scroll position to get viewport coordinates.
+  Scrolling a node invalidates previously fetched boxes of its
+  descendants.
+* `overflow: hidden` boxes clip but are not scrollable from script
+  (`$node yview` returns `""`).
+* `$node property overflow` still works after `overflow` became a
+  shorthand: one keyword when `overflow-x` and `overflow-y` agree,
+  both otherwise. A lone `overflow-y: auto` computes to `auto auto`.
+* The scroll position of a container survives relayout (resize,
+  restyle) and is clamped when its content shrinks; it is lost when
+  the container stops being scrollable or `$html reset` is called.
+
 ## Scripts called from the update callback
 
 `-xscrollcommand`/`-yscrollcommand` (and `-imagecmd`, replaced-node

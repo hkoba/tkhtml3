@@ -4,7 +4,7 @@
 
 | Tool | Purpose |
 |---|---|
-| `tests/all.tcl` | tcltest suite (wired files: tree, style, dynamic, options, css3) |
+| `tests/all.tcl` | tcltest suite (wired files: tree, style, dynamic, options, css3, modern, bootstrap5, scrollcmd, overflow) |
 | `tests/syntax.test`, `reset.test`, `tkt_gh*.test` | standalone; run individually |
 | `tests/acid2_check.tcl` | renders Acid2, pixel-compares the face; exit 0/1 |
 | `tools/acid2.tcl [-check]` | interactive Acid2 viewer; `-check` = headless compare |

@@ -1,9 +1,9 @@
 /*
  * htmlflexlayout.c --
  *
- *     Single-line flexbox layout (CSS Flexible Box Layout Module Level 1,
- *     restricted to "flex-wrap: nowrap"). This is stage A of the flexbox
- *     plan in agent_docs/roadmap.md.
+ *     Flexbox layout (CSS Flexible Box Layout Module Level 1): stages A
+ *     (single-line) and B (flex-wrap, align-content, baseline) of the
+ *     flexbox plan in agent_docs/roadmap.md.
  *
  *     The module follows the same pattern as the table layout engine
  *     (htmltable.c): the container's content box is handed to
@@ -14,17 +14,30 @@
  *     HtmlLayoutNodeContent(), and placed with HtmlLayoutDrawBox() +
  *     DRAW_CANVAS() - exactly the way table cells are drawn.
  *
- *     Stage A limitations (see roadmap.md for the plan):
+ *     Items with 'overflow' other than "visible" are clip/scroll
+ *     containers: their content is laid out by
+ *     HtmlLayoutOverflowContent() (htmllayout.c), which decides on
+ *     scrollbars and clips. Such an item has an automatic minimum main
+ *     size of zero, so it shrinks to the space it is given and scrolls
+ *     (see "Scroll containers" in agent_docs/modern-css-internals.md).
  *
- *       * No wrapping: flex-wrap / align-content are not implemented.
- *       * 'baseline' alignment renders as flex-start.
+ *     Limitations (see roadmap.md for the plan):
+ *
  *       * Bare text children between element children are ignored
  *         (no anonymous flex items). A container with NO element
  *         children falls back to normal-flow layout wholesale, so
  *         text-only flex elements still render their text.
- *       * In a column container the automatic minimum size of an item
- *         considers only the specified 'min-height' (no min-content
- *         height floor; the row axis does apply the min-content floor).
+ *       * The automatic minimum size ('min-width'/'min-height: auto')
+ *         of a column item is its content height at the used width; of
+ *         a row item its min-content width. No aspect-ratio transfer.
+ *       * The definite height the content of an item is laid out
+ *         against (percentage heights, nested flex/grid containers) is
+ *         known for: a definite 'height', a flexed column item, and an
+ *         item stretched in a single-line row of definite height. An
+ *         item stretched in an auto-height or multi-line row is not
+ *         laid out again against its stretched height.
+ *       * In a wrap-reverse container within-line alignment is not
+ *         flipped.
  *       * The static position of absolutely positioned children is
  *         approximated by the container's content origin.
  *

@@ -37,7 +37,9 @@ cssparser.c 1,329; float machinery = htmlfloat.c 803.
 ## Tier 0 — already in stock (do not re-implement)
 
 Surprisingly present and working: `text-transform`, `overflow` with a
-real clipping mechanism (`CanvasOverflow` in htmldraw.c), `visibility`,
+real clipping mechanism (`CanvasOverflow` in htmldraw.c; since 2026-11
+also `overflow-x/-y`, scroll containers as grid/flex items and nested
+scrolling - see modern-css-internals.md), `visibility`,
 generated content (`content`, `:before/:after`, counters),
 `:first-child`/`:last-child`/`:lang`, plus the 2026 additions
 (`:nth-child`, `~`, `$=`, rgba()/hsl() approximations, `box-sizing`,

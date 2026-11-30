@@ -29,6 +29,22 @@
  *         not implemented).
  *       * fr rows without a definite container height act as auto.
  *         Percentage rows without one do too.
+ *       * Row sizing against a definite container height is limited
+ *         to: fr rows share the leftover, and auto rows shrink
+ *         proportionally toward their minimum when the rows overflow.
+ *         A row's minimum is the content height of its items, except
+ *         that an item that is a scroll container ('overflow' not
+ *         "visible") or has a specified 'min-height' only contributes
+ *         that 'min-height' (automatic minimum size, css-grid 6.6).
+ *         Such an item, when stretched, takes the area height even if
+ *         its content is taller, and scrolls or overflows. There is no
+ *         equivalent for columns (auto columns shrink to min-content).
+ *       * Items with 'overflow' other than "visible" are laid out by
+ *         HtmlLayoutOverflowContent() (htmllayout.c): once to measure,
+ *         once more at their used size. Other items are laid out
+ *         against the container's height, not their own (percentage
+ *         heights inside a stretched item), except items that are
+ *         themselves flex or grid containers.
  *       * Auto margins on items do not absorb area space (they are
  *         treated as zero); use align-self/align-items for cross
  *         alignment. justify-self/justify-items are not implemented:

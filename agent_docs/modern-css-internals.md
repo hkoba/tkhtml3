@@ -413,6 +413,132 @@ touches the selector chain proper.
   auto-margin space absorption, dense packing. All unsupported
   *declaration forms* fail the parse so the cascade falls back.
 
+## Scroll containers: overflow-x/-y, and overflow inside grid/flex
+
+Added 2026-11 so that "app shell" pages (a viewport-high grid or
+flexbox whose children scroll on their own) work. `tests/overflow.test`
+is the executable spec; the host side of the story is in
+host-application-contract.md.
+
+**Properties.** `overflow-x`/`overflow-y` are plain ENUM longhands
+(`eOverflowX`/`eOverflowY`); `overflow` is a shorthand (one or two
+keywords) with readback special-cased in HtmlNodeGetProperty().
+HtmlComputedValuesFinish() applies the Overflow-3 rule "one axis
+visible, the other not => visible computes to auto", so a box is
+visible on both axes or a clip/scroll container on both. Test with
+`HtmlNodeIsScrollContainer(pV)` (htmllayout.h), which looks at one
+axis only - that is why. One CanvasOverflow clip rectangle per box
+remains enough.
+
+**One function owns scrollbars.** HtmlLayoutOverflowContent()
+(htmllayout.c) lays out the content of a non-visible box given its
+used width and (optionally) an imposed height: per-axis scrollbar
+decision (`scroll`, or `auto` + overflow; `hidden` only clips),
+content narrowed by SCROLLBAR_WIDTH, createScrollbars(),
+HtmlDrawOverflow(). Callers: normalFlowLayoutOverflow() (in-flow
+blocks, incl. block-level flex/grid CONTAINERS via FT_OVERFLOW), the
+grid engine and the flex engine (ITEMS). Floats, inline-blocks,
+absolutely positioned boxes and table cells still do not get
+scrollbars (abs-pos honours `hidden` only) - nobody calls it for them.
+
+Traps:
+
+* **Measure vs. final (`isMeasure`)**. The engines need an item's
+  content-sized height before they know its used height, so they call
+  the function twice. The measuring call must not touch the scrollbar
+  widgets: a content-sized box never overflows, so it would destroy
+  them - and with them the scroll POSITION - on every relayout (a
+  hover restyle would snap every pane back to the top). Only the
+  final call creates/destroys bars. overflow-4.6 guards this.
+* **HtmlLayoutDiscard()**, not bare HtmlDrawCleanup(), for any layout
+  you throw away outside a min-max test: absolutely positioned
+  descendants have registered static-position MARKERS in that canvas
+  on pLayout->pAbsolute/pFixed, and drawAbsolute() compares marker
+  pointers. (The pre-existing overflow trial layout leaked these.)
+* Scrollbars are Tk windows placed by drawScrollbars() when the
+  container's CANVAS_BOX is painted. sorterCb() drops boxes without
+  border/background from the paint list - it now keeps boxes of nodes
+  with pScrollbar, or a plain `overflow:auto` div never showed its
+  bar. The bar LENGTH is fixed up there too (padding box; layout only
+  knows the content box).
+* iVerticalMax is `vc.bottom` of the content canvas (+ the horizontal
+  bar's height): bottom padding is not part of the scrollable extent
+  (browsers include it). The clip rectangle is the content box, not
+  the padding box. Both are long-standing simplifications.
+
+**Nested containers (htmldraw.c).** searchCanvas() hands every
+callback only the INNERMOST Overflow. It now folds the enclosing one
+in when pushing: clip = intersection, scroll offsets accumulated. So
+every consumer (paint, hit test, bbox, damage) gets nesting for free -
+but `pOverflow->xscroll/yscroll` are cumulative, not the node's own
+offset. Painting had one more hole: each Overflow may own a clipping
+pixmap that is a COPY of the output; coming back to an outer region
+after an inner one painted, the stale copy overwrote the inner
+content (pixmapQuerySwitchOverflow() now refreshes it; overflow-3.7).
+
+**Script interface.** nodeViewCmd (htmltree.c) -> HtmlNodeScrollSet()
+does clamp + scrollbar callback + damage + `isBboxOk = 0` (bboxCb
+subtracts scroll offsets, so cached boxes go stale).
+`$html yview $node` = HtmlWidgetNodeTop() (LAYOUT coordinates: all
+containers at offset 0) + HtmlNodeScrollIntoView(), which walks up
+and scrolls each container by "position of the node less the offsets
+already applied below, minus the container's clip top" - the first
+version forgot the "less the offsets already applied" part and
+over-scrolled every outer container.
+
+**Sizing (the part that makes panes one viewport high).**
+
+* *Containing height = the box's OWN height.* A nested flex/grid
+  container reads `pBox->iContainingHeight` as its own definite
+  height. Both engines used to pass their container's height down to
+  item content, so a row-flex header inside a 600px column flexbox
+  became 600px high. Items are now laid out against their own height
+  (definite `height`, a flexed main size, a stretched cross size in a
+  definite single-line row) or AUTO, with a second layout when
+  flexing/stretching changes it (column flex items: when iMain !=
+  content height; grid: only for items that are themselves flex/grid
+  containers - plain grid items still see the container's height,
+  the old approximation, to avoid doubling layout cost).
+* *Zero means indefinite.* Callers with no height to offer
+  (inline-block, abs-pos, table cells, min-max probes) leave
+  iContainingHeight 0 after memset. Both engines treat `<= 0` as
+  AUTO; before, a column inline-flex shrank all items to nothing.
+* *min-width/min-height: auto* is a real value now (initial;
+  PIXELVAL_AUTO; SZ_AUTO in the size mask). considerMinMaxWidth/
+  Height map it to 0, so only flex and grid see the difference. It
+  exists because the engines must tell `min-height:0` (the idiom that
+  lets an intermediate wrapper shrink) from "unspecified". Automatic
+  minimum: content size for a plain item, 0 for a scroll container; a
+  specified min replaces it. Flex column measures the content height
+  for this (flexColumnMeasure()) only when the main size is definite.
+  Visible side effect: `$node property min-height` reads "auto"
+  where it used to read "0px".
+* *Grid rows* (css-grid 6.6, stage-A sized): with a definite height,
+  auto rows shrink toward iMinContent proportionally to their room -
+  the row twin of gridSizeColumns()' deficit step; fr rows floor at
+  the same minimum. A stretched item with a reduced minimum takes the
+  area height even when smaller than its content. Indefinite height:
+  untouched.
+* *Flex row line* (css-flexbox 9.4 step 8): single-line + definite
+  cross size => the line IS that size (was: at least). Stretched
+  plain items get the line height and their content overflows
+  visibly. The Bootstrap snapshot pages were pixel-identical before
+  and after.
+
+Spec-conformant behaviour that looks like a bug: a fixed part of a
+column flexbox written as just `height:50px` SHRINKS when a sibling
+overflows (flex-shrink:1, automatic minimum = min(content, height)).
+Browsers do the same; authors write `flex:none`. Two tests were
+first written with the wrong expectation here. Likewise a
+`flex:1` wrapper around scrolling children needs `min-height:0`, in
+browsers and here.
+
+Not done: programmatic scrolling of `overflow:hidden` boxes,
+`overflow:clip`, `scrollbar-gutter`, `position:sticky`,
+`scroll-behavior`, scrollbars on floats / inline-blocks / abs-pos
+boxes / table cells, wheel/key routing (host), percent-height
+re-resolution for plain items stretched in an auto-height flex row.
+
 ## details/summary (html.css + htmltree.c + tkhtml.tcl)
 
 * **State = the standard `open` attribute**, like the pre-existing
