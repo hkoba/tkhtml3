@@ -369,7 +369,6 @@ static int sorterCb(HtmlCanvasItem *, int, int, Overflow *, ClientData);
 static int layoutNodeIndexCb(HtmlCanvasItem *, int, int, Overflow *, ClientData);
 static int paintNodesSearchCb(HtmlCanvasItem *, int, int, Overflow *, ClientData);
 static int scrollToNodeCb(HtmlCanvasItem *, int, int, Overflow *, ClientData);
-static int layoutBboxCb(HtmlCanvasItem *, int, int, Overflow *, ClientData);
 static int layoutNodeCb(HtmlCanvasItem *, int, int, Overflow *, ClientData);
 
 /*
@@ -2010,12 +2009,39 @@ pQuery, drawable, d_w, d_h, pImage, bg_x, bg_y, bg_w, bg_h, iPosX, iPosY)
     }
 }
 
+/*
+ * Helper for drawScrollbars(): the scrollbar window pRep belongs to a
+ * scroll container that is itself inside the clip/scroll container
+ * pOverflow (may be NULL). Shift it by that container's scroll offset
+ * and hide it unless it is entirely inside the clip rectangle.
+ */
 static void
-drawScrollbars(pTree, pItem, origin_x, origin_y)
+scrollbarNested(pRep, pOverflow)
+    HtmlNodeReplacement *pRep;
+    Overflow *pOverflow;
+{
+    pRep->clipped = 0;
+    if (pOverflow) {
+        pRep->iCanvasX -= pOverflow->xscroll;
+        pRep->iCanvasY -= pOverflow->yscroll;
+        if (
+            pRep->iCanvasX < pOverflow->x ||
+            pRep->iCanvasY < pOverflow->y ||
+            pRep->iCanvasX + pRep->iWidth > pOverflow->x + pOverflow->w ||
+            pRep->iCanvasY + pRep->iHeight > pOverflow->y + pOverflow->h
+        ) {
+            pRep->clipped = 1;
+        }
+    }
+}
+
+static void
+drawScrollbars(pTree, pItem, origin_x, origin_y, pOverflow)
     HtmlTree *pTree;
     HtmlCanvasItem *pItem;
     int origin_x;
     int origin_y;
+    Overflow *pOverflow;        /* Enclosing clip/scroll container, or 0 */
 {
     HtmlElementNode *pElem = (HtmlElementNode *)pItem->x.generic.pNode;
     assert(!HtmlNodeIsText(pItem->x.generic.pNode));
@@ -2036,6 +2062,7 @@ drawScrollbars(pTree, pItem, origin_x, origin_y)
             if (pV->eBorderTopStyle != CSS_CONST_NONE) {
                 pRep->iCanvasY += pV->border.iTop;
             }
+            scrollbarNested(pRep, pOverflow);
             for (p = pTree->pMapped; p && p != pRep; p = p->pNext);
             if (!p) {
                 pRep->pNext = pTree->pMapped;
@@ -2055,6 +2082,7 @@ drawScrollbars(pTree, pItem, origin_x, origin_y)
             if (pV->eBorderLeftStyle != CSS_CONST_NONE) {
                 pRep->iCanvasX += pV->border.iLeft;
             }
+            scrollbarNested(pRep, pOverflow);
             for (p = pTree->pMapped; p && p != pRep; p = p->pNext);
             if (!p) {
                 pRep->pNext = pTree->pMapped;
@@ -2711,6 +2739,8 @@ drawText(pQuery, pItem, drawable, x, y)
  *
  *---------------------------------------------------------------------------
  */
+static void clipRectangle(int *, int *, int *, int *, int, int, int, int);
+
 static int    
 searchCanvas(pTree, ymin, ymax, xFunc, clientData, requireOverflow)
     HtmlTree *pTree;
@@ -2811,6 +2841,26 @@ searchCanvas(pTree, ymin, ymax, xFunc, clientData, requireOverflow)
                         pOverflow->xscroll = pElem->pScrollbar->iHorizontal;
                         pOverflow->yscroll = pElem->pScrollbar->iVertical;
                     }
+
+                    /* A clip/scroll container nested inside another one
+                     * moves with the outer container's content and is
+                     * clipped by it too. Callbacks only ever see the
+                     * innermost Overflow, so fold the enclosing one in:
+                     * the clip rectangle becomes the intersection and
+                     * the scroll offsets accumulate.
+                     */
+                    if (iOverflow > 0) {
+                        Overflow *pOuter = apOverflow[iOverflow - 1];
+                        pOverflow->x -= pOuter->xscroll;
+                        pOverflow->y -= pOuter->yscroll;
+                        clipRectangle(
+                            &pOverflow->x, &pOverflow->y,
+                            &pOverflow->w, &pOverflow->h,
+                            pOuter->x, pOuter->y, pOuter->w, pOuter->h
+                        );
+                        pOverflow->xscroll += pOuter->xscroll;
+                        pOverflow->yscroll += pOuter->yscroll;
+                    }
                 }
            
                 break;
@@ -2887,7 +2937,11 @@ sorterCb(pItem, x, y, pOverflow, clientData)
             (p->eBorderLeftStyle == CSS_CONST_NONE || !p->border.iLeft) &&
             (p->eOutlineStyle == CSS_CONST_NONE || !p->iOutlineWidth) &&
             (!p->imBackgroundImage) && 
-            (!p->cBackgroundColor || !p->cBackgroundColor->xcolor)
+            (!p->cBackgroundColor || !p->cBackgroundColor->xcolor) &&
+            /* The box of a scroll container positions its scrollbar
+             * windows (drawScrollbars()), visible decoration or not. */
+            (HtmlNodeIsText(pItem->x.box.pNode) ||
+             !((HtmlElementNode *)pItem->x.box.pNode)->pScrollbar)
         ) {
             return 0;
         }
@@ -3255,6 +3309,10 @@ pixmapQuerySwitchOverflow(pQuery, pOverflow)
 
         pQuery->pCurrentOverflow = 0;
 
+        if (pOverflow) {
+            pOverflow->pmw = 0;
+            pOverflow->pmh = 0;
+        }
         if (pOverflow && pOverflow->w > 0 && pOverflow->h > 0) {
             pOverflow->pmx = pOverflow->x;
             pOverflow->pmy = pOverflow->y;
@@ -3265,6 +3323,25 @@ pixmapQuerySwitchOverflow(pQuery, pOverflow)
                 &pOverflow->pmw, &pOverflow->pmh, 
                 pQuery->x, pQuery->y, pQuery->w, pQuery->h
             );
+
+            /* Coming BACK to a clip region that already has a clipping
+             * pixmap (primitives of a nested clip/scroll container were
+             * drawn in between): the pixmap is a stale copy of the
+             * output and would paint over whatever the nested container
+             * drew when it is copied back. Refresh it.
+             */
+            if (pOverflow->pixmap && pOverflow->pmw > 0 && pOverflow->pmh > 0) {
+                Tk_Window win = pQuery->pTree->tkwin;
+                GC gc;
+                XGCValues gc_values;
+                memset(&gc_values, 0, sizeof(XGCValues));
+                gc = Tk_GetGC(win, 0, &gc_values);
+                XCopyArea(Tk_Display(win), pQuery->pmap, pOverflow->pixmap, gc,
+                    pOverflow->pmx - pQuery->x, pOverflow->pmy - pQuery->y,
+                    pOverflow->pmw, pOverflow->pmh, 0, 0
+                );
+                Tk_FreeGC(Tk_Display(win), gc);
+            }
         }
 
         pQuery->pCurrentOverflow = pOverflow;
@@ -3346,7 +3423,8 @@ pixmapQueryCb(pItem, origin_x, origin_y, pOverflow, clientData)
                 pQuery->pOutline = p;
             }
             if (pQuery->getwin) {
-                drawScrollbars(pQuery->pTree, pItem, origin_x, origin_y);
+                drawScrollbars(pQuery->pTree, pItem, origin_x, origin_y,
+                    pQuery->pCurrentOverflow);
             }
             break;
         }
@@ -4092,6 +4170,16 @@ bboxCb(pItem, origin_x, origin_y, pOverflow, clientData)
         HtmlNode *pNode = pItem->x.generic.pNode;
         int x, y, w, h;
         itemToBox(pItem, origin_x, origin_y, &x, &y, &w, &h);
+
+        /* Report the box where it is currently displayed: shifted by
+         * the scroll offsets of the enclosing scroll containers (but
+         * not clipped by them, so the size of a partly visible box is
+         * still its real size). HtmlNodeScrollSet() clears isBboxOk.
+         */
+        if (pOverflow) {
+            x -= pOverflow->xscroll;
+            y -= pOverflow->yscroll;
+        }
         if (pItem->x.generic.pNode == p->pPrevNode) {
             pNode->iBboxX = MIN(pNode->iBboxX, x);
             pNode->iBboxY = MIN(pNode->iBboxY, y);
@@ -4485,37 +4573,6 @@ struct LayoutBboxQuery {
     int bottom;
 };
 
-static int
-layoutBboxCb(pItem, origin_x, origin_y, pOverflow, clientData)
-    HtmlCanvasItem *pItem;
-    int origin_x;
-    int origin_y;
-    Overflow *pOverflow;
-    ClientData clientData;
-{
-    int x, y, w, h;
-    LayoutBboxQuery *pQuery = (LayoutBboxQuery *)clientData;
-    HtmlNode *pNode;
-
-    pNode = itemToBox(pItem, origin_x, origin_y, &x, &y, &w, &h);
-    if (pOverflow) {
-        x -= pOverflow->xscroll;
-        y -= pOverflow->yscroll;
-    }
-
-/* assert(x > -2000); */
-
-    for (; pNode; pNode = HtmlNodeParent(pNode)) {
-        if (pNode == pQuery->pNode) {
-            pQuery->left = MIN(pQuery->left, x);
-            pQuery->top = MIN(pQuery->top, y);
-            pQuery->right = MAX(pQuery->right, x + w);
-            pQuery->bottom = MAX(pQuery->bottom, y + h);
-        }
-    }
-    return 0;
-}
-
 typedef struct OverflowBox OverflowBox;
 struct OverflowBox {
     HtmlNode *pNode;
@@ -4567,6 +4624,59 @@ HtmlWidgetOverflowBox(pTree, pNode, pX, pY, pW, pH)
     return;
 }
 
+/*
+ * searchCanvas() callback for HtmlWidgetNodeBox(): accumulate the
+ * DISPLAYED extent of the query node's subtree - each primitive is
+ * shifted by the scroll offsets of its enclosing scroll containers and
+ * clipped by their (accumulated) clip rectangle.
+ */
+static int
+nodeBoxCb(pItem, origin_x, origin_y, pOverflow, clientData)
+    HtmlCanvasItem *pItem;
+    int origin_x;
+    int origin_y;
+    Overflow *pOverflow;
+    ClientData clientData;
+{
+    int x, y, w, h;
+    LayoutBboxQuery *pQuery = (LayoutBboxQuery *)clientData;
+    HtmlNode *pNode;
+
+    pNode = itemToBox(pItem, origin_x, origin_y, &x, &y, &w, &h);
+    if (pOverflow) {
+        x -= pOverflow->xscroll;
+        y -= pOverflow->yscroll;
+        clipRectangle(&x, &y, &w, &h,
+            pOverflow->x, pOverflow->y, pOverflow->w, pOverflow->h);
+        if (w <= 0 || h <= 0) return 0;
+    }
+
+    for (; pNode; pNode = HtmlNodeParent(pNode)) {
+        if (pNode == pQuery->pNode) {
+            pQuery->left = MIN(pQuery->left, x);
+            pQuery->top = MIN(pQuery->top, y);
+            pQuery->right = MAX(pQuery->right, x + w);
+            pQuery->bottom = MAX(pQuery->bottom, y + h);
+            break;
+        }
+    }
+    return 0;
+}
+
+/*
+ *---------------------------------------------------------------------------
+ *
+ * HtmlWidgetNodeBox --
+ *
+ *     Calculate the canvas rectangle that the content generated by the
+ *     subtree rooted at pNode is currently displayed in (used to work
+ *     out what to repaint when the node changes). Content inside a
+ *     scroll container is accounted for where it is displayed, and
+ *     only as far as it is visible through the container's clip
+ *     rectangle. If nothing is displayed all four outputs are zero.
+ *
+ *---------------------------------------------------------------------------
+ */
 void 
 HtmlWidgetNodeBox(pTree, pNode, pX, pY, pW, pH)
     HtmlTree *pTree;
@@ -4578,11 +4688,6 @@ HtmlWidgetNodeBox(pTree, pNode, pX, pY, pW, pH)
 {
     HtmlCanvas *pCanvas = &pTree->canvas;
     LayoutBboxQuery sQuery;
-    HtmlCanvasItem *pItem;
-    HtmlCanvasItem *pSkip = 0;
-
-    int origin_x = 0;
-    int origin_y = 0;
 
     HtmlCallbackForce(pTree);
 
@@ -4592,27 +4697,7 @@ HtmlWidgetNodeBox(pTree, pNode, pX, pY, pW, pH)
     sQuery.bottom = pCanvas->top;
     sQuery.pNode = pNode;
 
-    for (pItem = pCanvas->pFirst; pItem; pItem = (pSkip?pSkip:pItem->pNext)) {
-        pSkip = 0;
-        if (pItem->type == CANVAS_OVERFLOW) {
-            CanvasOverflow *pO = &pItem->x.overflow;
-            HtmlNode *p = pO->pNode;
-            while (p && p != pNode) p = HtmlNodeParent(p);
-            if (p) {
-                CanvasOverflow *pO = &pItem->x.overflow;
-                sQuery.left = MIN(sQuery.left, pO->x + origin_x);
-                sQuery.top = MIN(sQuery.top, pO->y + origin_y);
-                sQuery.right = MAX(sQuery.right, pO->x + origin_x + pO->w);
-                sQuery.bottom = MAX(sQuery.bottom, pO->y + origin_y + pO->h);
-            }
-            pSkip = pO->pEnd;
-        } else if (pItem->type == CANVAS_ORIGIN) {
-            origin_x += pItem->x.o.x;
-            origin_y += pItem->x.o.y;
-        } else {
-            layoutBboxCb(pItem, origin_x, origin_y, 0, (ClientData)&sQuery);
-        }
-    }
+    searchCanvas(pTree, -1, -1, nodeBoxCb, (ClientData)&sQuery, 1);
 
     if (sQuery.left < sQuery.right && sQuery.top < sQuery.bottom) {
         *pX = sQuery.left;
@@ -4625,6 +4710,45 @@ HtmlWidgetNodeBox(pTree, pNode, pX, pY, pW, pH)
         *pW = 0;
         *pH = 0;
     }
+}
+
+/*
+ *---------------------------------------------------------------------------
+ *
+ * HtmlWidgetOverflowTop --
+ *
+ *     Find the clip/scroll primitive generated by pNode and return the
+ *     canvas y-coordinate of its top edge in LAYOUT coordinates, i.e.
+ *     ignoring the scroll offsets of any enclosing scroll containers -
+ *     the coordinate system HtmlWidgetNodeTop() also uses, so that the
+ *     difference of the two is an offset within pNode's content.
+ *
+ * Results:
+ *     True if pNode currently has a clip/scroll primitive (its content
+ *     overflows), false otherwise.
+ *
+ *---------------------------------------------------------------------------
+ */
+int
+HtmlWidgetOverflowTop(pTree, pNode, pY)
+    HtmlTree *pTree;
+    HtmlNode *pNode;
+    int *pY;
+{
+    HtmlCanvasItem *pItem;
+    int origin_y = 0;
+
+    for (pItem = pTree->canvas.pFirst; pItem; pItem = pItem->pNext) {
+        if (pItem->type == CANVAS_ORIGIN) {
+            origin_y += pItem->x.o.y;
+        } else if (
+            pItem->type == CANVAS_OVERFLOW && pItem->x.overflow.pNode == pNode
+        ) {
+            *pY = pItem->x.overflow.y + origin_y;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void 

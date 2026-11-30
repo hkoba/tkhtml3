@@ -1967,6 +1967,11 @@ viewCommon(pTree, isXview, objc, objv)
                 return TCL_ERROR;
             }
             iNewVal = HtmlWidgetNodeTop(pTree, pNode);
+
+            /* Bring the node to the top of every scroll container it
+             * is nested in (innermost first), then scroll the document
+             * to wherever that leaves it. */
+            iNewVal = HtmlNodeScrollIntoView(pTree, pNode, iNewVal);
             iMovePixels = pTree->canvas.bottom;
         } else {
             int eType;       /* One of the TK_SCROLL_ symbols */

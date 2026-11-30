@@ -820,6 +820,7 @@ void HtmlDrawCanvasItemReference(HtmlCanvasItem *);
 void HtmlWidgetDamageText(HtmlTree *, HtmlNode *, int, HtmlNode *, int);
 int HtmlWidgetNodeTop(HtmlTree *, HtmlNode *);
 void HtmlWidgetOverflowBox(HtmlTree *, HtmlNode *, int *, int *, int *, int *);
+int HtmlWidgetOverflowTop(HtmlTree *, HtmlNode *, int *);
 
 HtmlTokenMap *HtmlMarkup(int);
 const char * HtmlMarkupName(int);
@@ -902,6 +903,8 @@ void HtmlTextInvalidate(HtmlTree *);
 void HtmlWidgetBboxText(
 HtmlTree *, HtmlNode *, int, HtmlNode *, int, int *, int *, int *, int*);
 int HtmlNodeScrollbarDoCallback(HtmlTree *, HtmlNode *);
+int HtmlNodeScrollSet(HtmlTree *, HtmlNode *, int, int);
+int HtmlNodeScrollIntoView(HtmlTree *, HtmlNode *, int);
 
 void HtmlDelScrollbars(HtmlTree *, HtmlNode *);
 

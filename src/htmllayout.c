@@ -844,6 +844,10 @@ createScrollbars(pTree, pNode, iWidth, iHeight, iHorizontal, iVertical)
     p->iHorizontalMax += p->vertical.iWidth;
     p->iVerticalMax += p->horizontal.iHeight;
 
+    /* The content may have shrunk since the node was last scrolled. */
+    p->iVertical = MAX(0, MIN(p->iVertical, p->iVerticalMax - p->iHeight));
+    p->iHorizontal = MAX(0, MIN(p->iHorizontal, p->iHorizontalMax-p->iWidth));
+
     HtmlNodeScrollbarDoCallback(pTree, pNode);
 }
 

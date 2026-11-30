@@ -143,5 +143,130 @@ tcltest::test overflow-2.3 {overflow:hidden clips without scrollbars} -body {
   list [ov::bbox a] [ov::docview] [llength [info commands .ov.document.?sb_*]]
 } -result {{0 0 800 200} {0.0 1.0} 0}
 
+#---------------------------------------------------------------------
+# overflow-3.*: the script interface for nested scrolling.
+
+tcltest::test overflow-3.1 {[node yview] query: fractions, or "" for a non-container} -body {
+  ov::page { #a { overflow: auto; height: 200px } } \
+      "<div id=\"a\">$ov::tall</div><p id=\"after\">after</p>"
+  list [ov::view a] [ov::view a xview] [ov::view after] [ov::view after xview] \
+       [[lindex [[ov::node after] children] 0] yview]
+} -result {{0.000 0.067} {0.000 1.000} {} {} {}}
+
+tcltest::test overflow-3.2 {[node yview moveto] returns the new pair and moves descendants} -body {
+  ov::page { #a { overflow: auto; height: 200px } } \
+      {<div id="a"><div style="height:1500px">x</div><p id="t">t</p><div style="height:1500px">x</div></div>}
+  set before [lindex [ov::bbox t] 1]
+  set r {}
+  foreach f [[ov::node a] yview moveto 0.48] { lappend r [format %.2f $f] }
+  set y [lindex [ov::bbox t] 1]
+  # The paragraph is 1500px down the content; just under half of the
+  # scrollable height is scrolled away, so it is now inside the 200px
+  # box.
+  list $before $r [expr {$y >= 0 && $y < 200}] [ov::bbox a]
+} -result {1500 {0.48 0.55} 1 {0 0 800 200}}
+
+tcltest::test overflow-3.3 {[node yview scroll] is clamped; scrolling a non-container is an error} -body {
+  ov::page { #a { overflow: auto; height: 200px } } \
+      "<div id=\"a\">$ov::tall</div><p id=\"after\">after</p>"
+  [ov::node a] yview scroll 100 pages
+  set r [list [lindex [ov::view a] 1]]
+  [ov::node a] yview scroll -100 pages
+  lappend r [ov::view a]
+  lappend r [catch {[ov::node after] yview moveto 0.5} msg] \
+      [string match "node is not a scroll container*" $msg]
+} -result {1.000 {0.000 0.067} 1 1}
+
+tcltest::test overflow-3.4 {[pathName yview node] scrolls every ancestor container, then the document} -body {
+  ov::page {
+    #a { overflow: auto; height: 200px }
+    #b { overflow: auto; height: 100px; margin-top: 500px }
+  } {<div style="height:1000px">spacer</div>
+     <div id="a">
+       <div style="height:1000px">x</div>
+       <div id="b">
+         <div style="height:400px">y</div>
+         <p id="t" style="height:20px">target</p>
+         <div style="height:400px">y</div>
+       </div>
+       <div style="height:1700px">x</div>
+     </div>
+     <div style="height:1000px">spacer</div>}
+  .ov yview [ov::node t]
+  update
+  set scrolly [expr {round([lindex [.ov yview] 0] * [lindex [.ov bbox] 3])}]
+  lassign [ov::bbox t] x1 y1 x2 y2
+  # #a is at the top of the viewport, #b at the top of #a, the target
+  # at the top of #b: all three share one top edge.
+  set hit [lindex [.ov node [expr {$x1 + 2}] [expr {$y1 + 2 - $scrolly}]] 0]
+  set in 0
+  for {set n $hit} {$n ne ""} {set n [$n parent]} {
+    if {$n eq [ov::node t]} { set in 1 }
+  }
+  list $scrolly [lindex [ov::bbox a] 1] [lindex [ov::bbox b] 1] $y1 \
+       [expr {[lindex [ov::view a] 0] > 0}] [expr {[lindex [ov::view b] 0] > 0}] $in
+} -result {1000 1000 1000 1000 1 1 1}
+
+tcltest::test overflow-3.5 {[pathName yview node] clamps at the end of a container} -body {
+  # The target is the last thing in the container: it cannot reach
+  # the top, the container just scrolls to its end.
+  ov::page { #a { overflow: auto; height: 200px } } \
+      {<div id="a"><div style="height:1000px">x</div><p id="t" style="height:20px">t</p></div>}
+  .ov yview [ov::node t]
+  update
+  lassign [ov::bbox t] x1 y1 x2 y2
+  list [lindex [ov::view a] 1] [expr {$y1 > 0 && $y2 <= 200}] [ov::docview]
+} -result {1.000 1 {0.0 1.0}}
+
+tcltest::test overflow-3.6 {hit test honours the scroll offset and the clip} -body {
+  ov::page { #a { overflow: auto; height: 200px } } \
+      {<div id="a"><div id="top" style="height:1000px">x</div><div id="bot" style="height:1000px">y</div></div><p id="after" style="height:50px">after</p>}
+  [ov::node a] yview moveto 0.6
+  update
+  # (5,100) is inside the box: now showing #bot. (5,220) is below the
+  # box: the clipped part of #bot must not be reported there.
+  set r {}
+  foreach y {100 220} {
+    set hit [lindex [.ov node 5 $y] 0]
+    set id ""
+    for {set n $hit} {$n ne ""} {set n [$n parent]} {
+      if {![catch {$n attribute id} id]} break
+      set id ""
+    }
+    lappend r $id
+  }
+  set r
+} -result {bot after}
+
+tcltest::test overflow-3.7 {painting: a container scrolled inside a scrolled container} -body {
+  # Solid colour bands, sampled from [pathName image] (needs a
+  # TrueColor display, like the Acid2 check).
+  ov::page {
+    #a { overflow: auto; height: 300px; background: #eeeeee }
+    #b { overflow: auto; height: 100px; width: 400px; background: yellow }
+    .r { background: red; height: 200px }
+    .g { background: green; height: 200px }
+    .u { background: blue; height: 200px }
+  } {<div id="a">
+       <div class="r"></div>
+       <div id="b"><div class="g"></div><div class="u"></div><div class="r"></div></div>
+       <div class="g"></div><div class="u"></div>
+     </div>}
+  set r {}
+  set img [.ov image]
+  lappend r [$img get 10 10] [$img get 10 250] [$img get 500 250]
+  image delete $img
+  # Scroll #b to its blue band, then #a so that #b straddles the top
+  # edge of #a (80px of it are scrolled out). The band stays blue up
+  # to the edge, and the content of #a following #b is intact.
+  [ov::node b] yview moveto 0.5
+  [ov::node a] yview moveto 0.4
+  update
+  set img [.ov image]
+  lappend r [ov::bbox b] [$img get 10 5] [$img get 10 100] [$img get 10 290]
+  image delete $img
+  set r
+} -result {{255 0 0} {0 128 0} {238 238 238} {0 -80 400 20} {0 0 255} {0 128 0} {0 0 255}}
+
 ov::finish
 finish_test
