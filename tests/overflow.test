@@ -488,6 +488,19 @@ tcltest::test overflow-6.4 {app shell: [pathName yview node] scrolls the column}
        [expr {$y1 >= 0 && $y2 <= 600}] [ov::docview] $in [ov::view side]
 } -result {1 1.000 1 {0.0 1.0} 1 {0.000 0.333}}
 
+tcltest::test overflow-6.13 {app shell: the scrollbar windows are mapped along the padding box} -body {
+  ov::page $ov::shellcss $ov::shellhtml
+  update
+  set r {}
+  foreach id {side main} {
+    set sb .ov.document.vsb_[string map {: _} [ov::node $id]]
+    lappend r [winfo ismapped $sb] [winfo x $sb] [winfo y $sb] [winfo height $sb]
+  }
+  # No box here has a border or a background: the scrollbars still
+  # have to be placed.
+  set r
+} -result {1 265 0 600 1 785 0 600}
+
 tcltest::test overflow-6.5 {column flexbox: a flexed scroll container takes the leftover} -body {
   ov::page {
     #c { display: flex; flex-direction: column; height: 300px }

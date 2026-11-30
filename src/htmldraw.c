@@ -2062,6 +2062,20 @@ drawScrollbars(pTree, pItem, origin_x, origin_y, pOverflow)
             if (pV->eBorderTopStyle != CSS_CONST_NONE) {
                 pRep->iCanvasY += pV->border.iTop;
             }
+
+            /* The bar runs the length of the padding box (the layout
+             * engine only knows the content box), less the corner
+             * taken by a horizontal bar. */
+            pRep->iHeight = pItem->x.box.h;
+            if (pV->eBorderTopStyle != CSS_CONST_NONE) {
+                pRep->iHeight -= pV->border.iTop;
+            }
+            if (pV->eBorderBottomStyle != CSS_CONST_NONE) {
+                pRep->iHeight -= pV->border.iBottom;
+            }
+            if (pElem->pScrollbar->horizontal.win) {
+                pRep->iHeight -= pElem->pScrollbar->horizontal.iHeight;
+            }
             scrollbarNested(pRep, pOverflow);
             for (p = pTree->pMapped; p && p != pRep; p = p->pNext);
             if (!p) {
@@ -2081,6 +2095,16 @@ drawScrollbars(pTree, pItem, origin_x, origin_y, pOverflow)
             pRep->iCanvasX = origin_x + pItem->x.box.x;
             if (pV->eBorderLeftStyle != CSS_CONST_NONE) {
                 pRep->iCanvasX += pV->border.iLeft;
+            }
+            pRep->iWidth = pItem->x.box.w;
+            if (pV->eBorderLeftStyle != CSS_CONST_NONE) {
+                pRep->iWidth -= pV->border.iLeft;
+            }
+            if (pV->eBorderRightStyle != CSS_CONST_NONE) {
+                pRep->iWidth -= pV->border.iRight;
+            }
+            if (pElem->pScrollbar->vertical.win) {
+                pRep->iWidth -= pElem->pScrollbar->vertical.iWidth;
             }
             scrollbarNested(pRep, pOverflow);
             for (p = pTree->pMapped; p && p != pRep; p = p->pNext);
